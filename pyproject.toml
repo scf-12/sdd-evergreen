@@ -1,0 +1,28 @@
+# Development tooling only. sdd-evergreen ships as a Spec Kit extension and preset,
+# not as a Python package; see scripts/package.py.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I", "RUF"]
+ignore = [
+    "E501",    # long regular expressions and messages read better on one line
+    "UP006",   # keep typing.List/Dict: the CLI supports Python 3.9
+    "UP007",
+    "UP035",
+    "UP045",
+    "RUF001",  # arrows and dashes are part of the patterns being matched
+    "RUF002",
+    "RUF003",
+    "RUF005",  # explicit list concatenation is clearer for scope merging
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["conftest", "evergreen"]

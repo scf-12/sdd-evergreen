@@ -1,0 +1,36 @@
+# sdd-evergreen configuration.
+# Every key is optional; omitted keys use the defaults shown in comments.
+# Put machine-specific overrides in local-config.yml next to this file.
+
+# paths:
+#   living_specs: docs/specs
+#   decisions: docs/decisions
+#   history: docs/history
+#   changelog: CHANGELOG.md
+#   features: specs
+#   constitution: .specify/memory/constitution.md
+
+# Agent instruction files that receive the evergreen rules block.
+# "auto" selects the file for the active Spec Kit integration (CLAUDE.md for Claude Code).
+# agent_files: auto
+
+# Scope lists extend the defaults. Set replace_scopes: true to replace them.
+# scopes:
+#   history:   # exempt from linting
+#     - docs/meetings/**
+#   strict:    # every rule is an error
+#     - handbook/**/*.md
+#   feature:   # time-anchored wording is a warning
+#     - discovery/**/*.md
+
+# Override rule severities: off, warning or error.
+# rules:
+#   EG003: warning
+
+# Extra regular expressions reported as EG003 (time-anchored language).
+# extra_temporal_patterns:
+#   - "\\bthis quarter\\b"
+
+# Regular expressions for lines that are never reported.
+# allow_patterns:
+#   - "^\\| Legacy"

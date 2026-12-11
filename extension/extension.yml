@@ -1,0 +1,97 @@
+schema_version: "1.0"
+
+extension:
+  id: evergreen
+  name: "Evergreen Docs"
+  version: "0.1.0"
+  description: "Keeps SDD documents current-state only: living specs, MADR decision records, a changelog and a write-time lint guard"
+  author: "scf-12"
+  repository: "https://github.com/scf-12/sdd-evergreen"
+  license: "Apache-2.0"
+  homepage: "https://github.com/scf-12/sdd-evergreen"
+
+requires:
+  speckit_version: ">=1.4.0,<2.0.0"
+  tools:
+    - name: "python3"
+      version: ">=3.9"
+      required: true
+
+provides:
+  commands:
+    - name: speckit.evergreen.context
+      file: commands/context.md
+      description: "Load the living specs and decisions in force before specifying or planning"
+    - name: speckit.evergreen.normalize
+      file: commands/normalize.md
+      description: "Move generated history out of evergreen documents and fix remaining violations"
+    - name: speckit.evergreen.decide
+      file: commands/decide.md
+      description: "Record significant decisions as MADR decision records"
+    - name: speckit.evergreen.archive
+      file: commands/archive.md
+      description: "Fold an implemented feature into the living specs, accept its ADRs and update the changelog"
+    - name: speckit.evergreen.lint
+      file: commands/lint.md
+      description: "Lint the project's documents against the evergreen rules"
+    - name: speckit.evergreen.guard
+      file: commands/guard.md
+      description: "Runtime hook: block writes that put history into an evergreen document"
+
+  config:
+    - name: "evergreen-config.yml"
+      template: "evergreen-config.template.yml"
+      description: "Paths, scopes and rule severities"
+      required: false
+
+hooks:
+  before_specify:
+    command: speckit.evergreen.context
+    optional: false
+    description: "Load living specs and decisions in force before specifying"
+  after_specify:
+    command: speckit.evergreen.normalize
+    optional: false
+    description: "Keep the new specification evergreen"
+  after_clarify:
+    command: speckit.evergreen.normalize
+    optional: false
+    description: "Move the clarification Q&A out of the spec into clarifications.md"
+  before_plan:
+    command: speckit.evergreen.context
+    optional: false
+    description: "Load living specs and decisions in force before planning"
+  after_plan:
+    - command: speckit.evergreen.decide
+      priority: 5
+      optional: false
+      description: "Record significant plan decisions as proposed ADRs"
+    - command: speckit.evergreen.normalize
+      priority: 10
+      optional: false
+      description: "Keep the plan artifacts evergreen"
+  after_tasks:
+    command: speckit.evergreen.normalize
+    optional: false
+    description: "Keep the task list evergreen"
+  after_constitution:
+    command: speckit.evergreen.normalize
+    optional: false
+    description: "Move the Sync Impact Report out of the constitution"
+  after_implement:
+    command: speckit.evergreen.archive
+    optional: false
+    description: "Fold the implemented feature into the living specs"
+
+events:
+  post_tool_use:
+    command: speckit.evergreen.guard
+    matcher: "Edit|Write|MultiEdit"
+    timeout: 30
+
+tags:
+  - "documentation"
+  - "adr"
+  - "living-specs"
+  - "changelog"
+  - "context"

@@ -1,0 +1,64 @@
+schema_version: "1.0"
+
+preset:
+  id: evergreen-writing
+  name: "Evergreen Writing"
+  version: "0.1.0"
+  description: "Adds evergreen documentation rules to the core Spec Kit commands and an Evergreen Documentation principle to the constitution template"
+  author: "scf-12"
+  repository: "https://github.com/scf-12/sdd-evergreen"
+  license: "Apache-2.0"
+
+requires:
+  speckit_version: ">=1.4.0,<2.0.0"
+  extensions:
+    - id: evergreen
+      version: ">=0.1.0,<1.0.0"
+
+provides:
+  templates:
+    - type: command
+      name: speckit.specify
+      file: commands/specify.md
+      description: "Evergreen rules for specifications"
+      strategy: append
+    - type: command
+      name: speckit.clarify
+      file: commands/clarify.md
+      description: "Send the clarification Q&A log to clarifications.md"
+      strategy: append
+    - type: command
+      name: speckit.plan
+      file: commands/plan.md
+      description: "Evergreen rules for plans and design artifacts"
+      strategy: append
+    - type: command
+      name: speckit.tasks
+      file: commands/shared-rules.md
+      description: "Evergreen rules for task lists"
+      strategy: append
+    - type: command
+      name: speckit.implement
+      file: commands/shared-rules.md
+      description: "Evergreen rules for documents touched during implementation"
+      strategy: append
+    - type: command
+      name: speckit.constitution
+      file: commands/constitution.md
+      description: "Keep amendment history out of the constitution"
+      strategy: append
+    - type: command
+      name: speckit.converge
+      file: commands/shared-rules.md
+      description: "Evergreen rules for convergence updates"
+      strategy: append
+    - type: template
+      name: constitution-template
+      file: templates/constitution-principle.md
+      description: "Evergreen Documentation principle"
+      strategy: append
+
+tags:
+  - "documentation"
+  - "evergreen"
+  - "adr"

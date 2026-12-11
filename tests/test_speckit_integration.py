@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end checks against a real Spec Kit CLI.
+
+Skipped unless `specify` is on PATH or SPECIFY_BIN points at it. CI installs the
+pinned Spec Kit release before running this module.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from conftest import REPO_ROOT
+
+SPECIFY = os.environ.get("SPECIFY_BIN") or shutil.which("specify")
+pytestmark = pytest.mark.skipif(not SPECIFY, reason="Spec Kit CLI (specify) is not installed")
+
+
+def run(args, cwd, check=True, **kwargs):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kwargs)
+    if check and result.returncode != 0:
+        raise AssertionError(f"{args} failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}")
+    return result
+
+
+@pytest.fixture(scope="module")
+def installed(tmp_path_factory):
+    root = tmp_path_factory.mktemp("speckit")
+    run([SPECIFY, "init", "app", "--integration", "claude", "--script", "sh", "--ignore-agent-tools"], root)
+    project = root / "app"
+    env = {**os.environ, "PATH": f"{Path(SPECIFY).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+    run(["bash", str(REPO_ROOT / "scripts" / "install.sh"), "--local", str(REPO_ROOT)], project, env=env)
+    return project
+
+
+def test_hooks_are_registered(installed):
+    text = (installed / ".specify/extensions.yml").read_text()
+    for event, command in [
+        ("before_specify", "speckit.evergreen.context"),
+        ("after_specify", "speckit.evergreen.normalize"),
+        ("after_clarify", "speckit.evergreen.normalize"),
+        ("before_plan", "speckit.evergreen.context"),
+        ("after_plan", "speckit.evergreen.decide"),
+        ("after_tasks", "speckit.evergreen.normalize"),
+        ("after_constitution", "speckit.evergreen.normalize"),
+        ("after_implement", "speckit.evergreen.archive"),
+    ]:
+        block = text.split(f"  {event}:\n", 1)[1].split("\n  after_", 1)[0].split("\n  before_", 1)[0]
+        assert f"command: {command}" in block, event
+        assert "optional: false" in block, event
+
+
+def test_skills_are_rendered(installed):
+    skills = installed / ".claude/skills"
+    for name in ("context", "normalize", "decide", "archive", "lint", "guard"):
+        assert (skills / f"speckit-evergreen-{name}" / "SKILL.md").is_file()
+    normalize = (skills / "speckit-evergreen-normalize/SKILL.md").read_text()
+    assert ".specify/extensions/evergreen/scripts/bash/evergreen.sh normalize" in normalize
+
+
+def test_preset_rules_are_composed_into_core_commands(installed):
+    skills = installed / ".claude/skills"
+    for command in ("specify", "clarify", "plan", "tasks", "implement", "constitution", "converge"):
+        text = (skills / f"speckit-{command}" / "SKILL.md").read_text()
+        assert "## Evergreen Documentation Rules (sdd-evergreen)" in text, command
+    clarify = (skills / "speckit-clarify/SKILL.md").read_text()
+    assert "FEATURE_DIR/clarifications.md" in clarify
+
+
+def test_constitution_template_includes_principle(installed):
+    result = run([SPECIFY, "preset", "resolve", "constitution-template"], installed)
+    assert "evergreen-writing" in result.stdout
+
+
+def test_layout_is_scaffolded(installed):
+    for path in ("docs/specs/README.md", "docs/decisions/README.md", "docs/history/README.md", "CHANGELOG.md"):
+        assert (installed / path).is_file(), path
+    assert "<!-- EVERGREEN START -->" in (installed / "CLAUDE.md").read_text()
+
+
+def test_post_tool_use_guard_through_spec_kit_dispatcher(installed):
+    settings = json.loads((installed / ".claude/settings.json").read_text())
+    groups = settings["hooks"]["PostToolUse"]
+    group = next(g for g in groups if "speckit.evergreen.guard" in g["hooks"][0]["command"])
+    assert group["matcher"] == "Edit|Write|MultiEdit"
+    command = group["hooks"][0]["command"]
+
+    target = installed / "docs/specs/payments.md"
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(installed)}
+
+    def fire():
+        payload = json.dumps(
+            {"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(target)}}
+        )
+        return subprocess.run(
+            ["sh", "-c", command], input=payload, capture_output=True, text=True, env=env, cwd=installed
+        )
+
+    target.write_text("# Payments\n\nThe service now supports refunds.\n")
+    blocked = fire()
+    assert blocked.returncode == 2, blocked.stderr
+    assert "EG003" in blocked.stderr
+
+    target.write_text("# Payments\n\nThe service supports refunds.\n")
+    allowed = fire()
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_cli_runs_from_installed_location(installed):
+    result = run(["bash", ".specify/extensions/evergreen/scripts/bash/evergreen.sh", "lint"], installed)
+    assert "0 error(s)" in result.stderr
+    result = run([sys.executable, ".specify/extensions/evergreen/scripts/python/evergreen.py", "context"], installed)
+    assert "ADR-0000" in result.stdout
+
+
+def test_release_archives_install(tmp_path):
+    run([sys.executable, str(REPO_ROOT / "scripts" / "package.py"), "--out", str(tmp_path / "dist")], REPO_ROOT)
+    archives = sorted((tmp_path / "dist").glob("*.zip"))
+    assert [a.name.split("-0")[0] for a in archives] == ["sdd-evergreen-extension", "sdd-evergreen-preset"]
+    import zipfile
+
+    with zipfile.ZipFile(archives[0]) as archive:
+        names = archive.namelist()
+    assert "extension.yml" in names and "scripts/python/evergreen.py" in names
+    assert not any(name.startswith("tests/") for name in names)

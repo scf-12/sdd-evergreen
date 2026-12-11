@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SPEC_KIT_REF: v1.5.0
+
+jobs:
+  unit:
+    name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - run: python -m pytest
+
+  integration:
+    name: Spec Kit end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Spec Kit ${{ env.SPEC_KIT_REF }}
+        run: uv tool install specify-cli --from "git+https://github.com/github/spec-kit.git@${SPEC_KIT_REF}"
+      - run: python -m pip install pytest
+      - run: python -m pytest tests/test_speckit_integration.py -v
+
+  quality:
+    name: Lint and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff
+      - run: ruff check .
+      - run: ruff format --check .
+      - name: Shell scripts
+        run: |
+          bash -n scripts/install.sh extension/scripts/bash/evergreen.sh
+          shellcheck --severity=warning scripts/install.sh extension/scripts/bash/evergreen.sh
+      - name: Evergreen lint of this repository
+        run: python extension/scripts/python/evergreen.py --root . lint
+      - name: Versions match
+        run: python scripts/check_versions.py
+      - name: Build release archives
+        run: python scripts/package.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-archives
+          path: dist/*.zip
