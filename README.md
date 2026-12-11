@@ -134,9 +134,11 @@ CLAUDE.md                    # evergreen rules block between <!-- EVERGREEN STAR
 .claude/settings.json        # PostToolUse guard (written by Spec Kit)
 ```
 
-To install from a local checkout instead of a release:
+To install from a git branch, tag or commit instead of a release, or from a
+local checkout:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --ref main
 bash /path/to/sdd-evergreen/scripts/install.sh --local /path/to/sdd-evergreen
 ```
 

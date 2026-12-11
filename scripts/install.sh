@@ -6,24 +6,27 @@
 #
 # Usage, from the root of a project initialized with `specify init`:
 #   curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash
-#   bash install.sh --version 0.1.0
-#   bash install.sh --local /path/to/sdd-evergreen     # install from a checkout
+#   bash install.sh --version 0.1.0                    # a published release (default: the pinned one)
+#   bash install.sh --ref main                         # a git branch, tag or commit, no release needed
+#   bash install.sh --local /path/to/sdd-evergreen     # a local checkout
 #   bash install.sh --no-preset                        # extension only
 set -euo pipefail
 
 REPO="scf-12/sdd-evergreen"
 VERSION="0.1.0"
 LOCAL=""
+REF=""
 WITH_PRESET=1
 
 usage() {
-    sed -n '5,12p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
+    sed -n '5,13p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) VERSION="${2#v}"; shift 2 ;;
         --local) LOCAL="$2"; shift 2 ;;
+        --ref) REF="$2"; shift 2 ;;
         --no-preset) WITH_PRESET=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
@@ -54,6 +57,18 @@ preset_installed=0
 
 force=()
 [[ $extension_installed -eq 1 ]] && force=(--force)
+
+if [[ -n "$REF" ]]; then
+    command -v git >/dev/null 2>&1 || fail "git is required for --ref."
+    checkout="$(mktemp -d)"
+    trap 'rm -rf "$checkout"' EXIT
+    echo "Fetching ${REPO}@${REF} ..."
+    if ! git clone --quiet --depth 1 --branch "$REF" "https://github.com/${REPO}.git" "$checkout" 2>/dev/null; then
+        git clone --quiet "https://github.com/${REPO}.git" "$checkout" || fail "could not clone ${REPO}."
+        git -C "$checkout" checkout --quiet "$REF" || fail "unknown ref ${REF}."
+    fi
+    LOCAL="$checkout"
+fi
 
 if [[ -n "$LOCAL" ]]; then
     [[ -f "$LOCAL/extension/extension.yml" ]] || fail "$LOCAL is not an sdd-evergreen checkout."
