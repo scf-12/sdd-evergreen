@@ -136,6 +136,8 @@ def _parse_scalar(raw: str) -> Any:
         return {}
     if text.startswith("[") and text.endswith("]"):
         return [_parse_scalar(part) for part in _split_flow(text[1:-1])]
+    if text.startswith(("[", "{")):
+        raise ValueError(f"Unsupported or unterminated flow collection: {text!r}")
     if re.fullmatch(r"-?\d+", text):
         return int(text)
     return text
@@ -254,6 +256,41 @@ def parse_simple_yaml(text: str) -> Any:
     return value
 
 
+def _validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
+    """Reset keys whose type does not match the defaults, with a warning."""
+
+    def warn(key: str) -> None:
+        print(f"sdd-evergreen: ignoring invalid config value for {key!r}", file=sys.stderr)
+
+    for key, default in DEFAULT_CONFIG.items():
+        value = config.get(key)
+        if key == "agent_files":
+            if not (isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))):
+                warn(key)
+                config[key] = copy.deepcopy(default)
+        elif isinstance(default, dict):
+            if not isinstance(value, dict):
+                warn(key)
+                config[key] = copy.deepcopy(default)
+                continue
+            for sub_key, sub_value in list(value.items()):
+                expected = default.get(sub_key)
+                if key == "paths" and not isinstance(sub_value, str):
+                    warn(f"{key}.{sub_key}")
+                    value[sub_key] = expected
+                elif key == "scopes" and not (
+                    isinstance(sub_value, list) and all(isinstance(v, str) for v in sub_value)
+                ):
+                    warn(f"{key}.{sub_key}")
+                    value[sub_key] = copy.deepcopy(expected) if expected is not None else []
+            for sub_key, sub_default in default.items():
+                value.setdefault(sub_key, copy.deepcopy(sub_default))
+        elif isinstance(default, list) and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+            warn(key)
+            config[key] = copy.deepcopy(default)
+    return config
+
+
 def load_yaml(text: str) -> Any:
     try:
         import yaml  # type: ignore
@@ -279,17 +316,20 @@ def load_config(root: Path) -> Dict[str, Any]:
             # which extend them unless "replace_scopes: true" is set.
             replace_scopes = bool(data.pop("replace_scopes", False))
             scopes = data.pop("scopes", None)
+            if scopes is not None and not isinstance(scopes, dict):
+                print("sdd-evergreen: ignoring invalid config value for 'scopes'", file=sys.stderr)
             config = _deep_merge(config, data)
             if isinstance(scopes, dict):
                 for name, patterns in scopes.items():
-                    if not isinstance(patterns, list):
+                    if not (isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)):
+                        print(f"sdd-evergreen: ignoring invalid config value for 'scopes.{name}'", file=sys.stderr)
                         continue
                     if replace_scopes or name not in config["scopes"]:
                         config["scopes"][name] = list(patterns)
                     else:
                         merged = config["scopes"][name] + [p for p in patterns if p not in config["scopes"][name]]
                         config["scopes"][name] = merged
-    return config
+    return _validate_config(config)
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ pytestmark = pytest.mark.skipif(not SPECIFY, reason="Spec Kit CLI (specify) is n
 
 
 def run(args, cwd, check=True, **kwargs):
-    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kwargs)
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", **kwargs)
     if check and result.returncode != 0:
         raise AssertionError(f"{args} failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}")
     return result
@@ -38,7 +38,7 @@ def installed(tmp_path_factory):
 
 
 def test_hooks_are_registered(installed):
-    text = (installed / ".specify/extensions.yml").read_text()
+    text = (installed / ".specify/extensions.yml").read_text(encoding="utf-8")
     for event, command in [
         ("before_specify", "speckit.evergreen.context"),
         ("after_specify", "speckit.evergreen.normalize"),
@@ -58,16 +58,16 @@ def test_skills_are_rendered(installed):
     skills = installed / ".claude/skills"
     for name in ("context", "normalize", "decide", "archive", "lint", "guard"):
         assert (skills / f"speckit-evergreen-{name}" / "SKILL.md").is_file()
-    normalize = (skills / "speckit-evergreen-normalize/SKILL.md").read_text()
+    normalize = (skills / "speckit-evergreen-normalize/SKILL.md").read_text(encoding="utf-8")
     assert ".specify/extensions/evergreen/scripts/bash/evergreen.sh normalize" in normalize
 
 
 def test_preset_rules_are_composed_into_core_commands(installed):
     skills = installed / ".claude/skills"
     for command in ("specify", "clarify", "plan", "tasks", "implement", "constitution", "converge"):
-        text = (skills / f"speckit-{command}" / "SKILL.md").read_text()
+        text = (skills / f"speckit-{command}" / "SKILL.md").read_text(encoding="utf-8")
         assert "## Evergreen Documentation Rules (sdd-evergreen)" in text, command
-    clarify = (skills / "speckit-clarify/SKILL.md").read_text()
+    clarify = (skills / "speckit-clarify/SKILL.md").read_text(encoding="utf-8")
     assert "FEATURE_DIR/clarifications.md" in clarify
 
 
@@ -79,11 +79,11 @@ def test_constitution_template_includes_principle(installed):
 def test_layout_is_scaffolded(installed):
     for path in ("docs/specs/README.md", "docs/decisions/README.md", "docs/history/README.md", "CHANGELOG.md"):
         assert (installed / path).is_file(), path
-    assert "<!-- EVERGREEN START -->" in (installed / "CLAUDE.md").read_text()
+    assert "<!-- EVERGREEN START -->" in (installed / "CLAUDE.md").read_text(encoding="utf-8")
 
 
 def test_post_tool_use_guard_through_spec_kit_dispatcher(installed):
-    settings = json.loads((installed / ".claude/settings.json").read_text())
+    settings = json.loads((installed / ".claude/settings.json").read_text(encoding="utf-8"))
     groups = settings["hooks"]["PostToolUse"]
     group = next(g for g in groups if "speckit.evergreen.guard" in g["hooks"][0]["command"])
     assert group["matcher"] == "Edit|Write|MultiEdit"
@@ -97,15 +97,21 @@ def test_post_tool_use_guard_through_spec_kit_dispatcher(installed):
             {"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(target)}}
         )
         return subprocess.run(
-            ["sh", "-c", command], input=payload, capture_output=True, text=True, env=env, cwd=installed
+            ["sh", "-c", command],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=installed,
         )
 
-    target.write_text("# Payments\n\nThe service now supports refunds.\n")
+    target.write_text("# Payments\n\nThe service now supports refunds.\n", encoding="utf-8")
     blocked = fire()
     assert blocked.returncode == 2, blocked.stderr
     assert "EG003" in blocked.stderr
 
-    target.write_text("# Payments\n\nThe service supports refunds.\n")
+    target.write_text("# Payments\n\nThe service supports refunds.\n", encoding="utf-8")
     allowed = fire()
     assert allowed.returncode == 0, allowed.stderr
 

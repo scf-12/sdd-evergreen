@@ -32,7 +32,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setenv("EVERGREEN_TODAY", "2026-12-11")
     monkeypatch.delenv("SPECIFY_FEATURE", raising=False)
     (tmp_path / ".specify" / "memory").mkdir(parents=True)
-    (tmp_path / ".specify" / "init-options.json").write_text(json.dumps({"integration": "claude"}))
+    (tmp_path / ".specify" / "init-options.json").write_text(json.dumps({"integration": "claude"}), encoding="utf-8")
     return tmp_path
 
 

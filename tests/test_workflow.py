@@ -56,8 +56,8 @@ def test_scaffold_creates_layout_and_is_idempotent(project):
         assert expected in changed
     adr = project / "docs/decisions/0000-keep-documentation-evergreen-and-record-history-separately.md"
     assert adr.is_file()
-    assert "status: accepted" in adr.read_text()
-    assert "ADR-0000" in (project / "docs/decisions/README.md").read_text()
+    assert "status: accepted" in adr.read_text(encoding="utf-8")
+    assert "ADR-0000" in (project / "docs/decisions/README.md").read_text(encoding="utf-8")
     assert eg.scaffold(project, config(project), quiet=True) == []
 
 
@@ -72,12 +72,12 @@ def test_scaffold_output_passes_lint(project):
 def test_agent_block_preserves_user_content(project):
     write(project / "CLAUDE.md", "# Project\n\nUser notes.\n")
     eg.scaffold(project, config(project), quiet=True)
-    text = (project / "CLAUDE.md").read_text()
+    text = (project / "CLAUDE.md").read_text(encoding="utf-8")
     assert text.startswith("# Project\n\nUser notes.\n\n<!-- EVERGREEN START -->")
     text = text.replace("Documents describe the current state only.", "STALE")
-    (project / "CLAUDE.md").write_text(text + "\nTrailing user notes.\n")
+    (project / "CLAUDE.md").write_text(text + "\nTrailing user notes.\n", encoding="utf-8")
     eg.scaffold(project, config(project), quiet=True)
-    text = (project / "CLAUDE.md").read_text()
+    text = (project / "CLAUDE.md").read_text(encoding="utf-8")
     assert "STALE" not in text and "Trailing user notes." in text
     assert text.count("<!-- EVERGREEN START -->") == 1
 
@@ -92,7 +92,7 @@ def test_agent_block_preserves_user_content(project):
     ],
 )
 def test_agent_file_selection(project, integration, expected):
-    (project / ".specify/init-options.json").write_text(json.dumps({"integration": integration}))
+    (project / ".specify/init-options.json").write_text(json.dumps({"integration": integration}), encoding="utf-8")
     assert eg.agent_files(project, config(project)) == [expected]
 
 
@@ -108,16 +108,16 @@ def test_normalize_moves_clarifications_and_impact_report(project, capsys):
     assert "moved the Sync Impact Report" in out
     assert "Findings: 0 error(s), 0 warning(s)" in out
 
-    spec = (feature / "spec.md").read_text()
+    spec = (feature / "spec.md").read_text(encoding="utf-8")
     assert "Clarifications" not in spec and "Q: Which IdP" not in spec
     assert "## Requirements" in spec and "**Created**" in spec
-    log = (feature / "clarifications.md").read_text()
+    log = (feature / "clarifications.md").read_text(encoding="utf-8")
     assert log.startswith("# Clarifications Log: 001-auth")
     assert "## Session 2026-12-02\n\n- Q: Which IdP? → A: Okta\n- Q: Session length? → A: 8 hours" in log
 
-    constitution = (project / ".specify/memory/constitution.md").read_text()
+    constitution = (project / ".specify/memory/constitution.md").read_text(encoding="utf-8")
     assert constitution.startswith("# Demo Constitution") and "Sync Impact" not in constitution
-    amendments = (project / "docs/history/constitution-amendments.md").read_text()
+    amendments = (project / "docs/history/constitution-amendments.md").read_text(encoding="utf-8")
     assert "## 2026-12-11: 1.0.0 → 1.1.0" in amendments and "Added sections" in amendments
 
 
@@ -128,7 +128,7 @@ def test_normalize_merges_later_sessions_without_duplicates(project, capsys):
     write(
         feature / "spec.md",
         (feature / "spec.md")
-        .read_text()
+        .read_text(encoding="utf-8")
         .replace(
             "## Requirements",
             "## Clarifications\n\n### Session 2026-12-02\n\n- Q: Which IdP? → A: Okta\n\n"
@@ -136,10 +136,10 @@ def test_normalize_merges_later_sessions_without_duplicates(project, capsys):
         ),
     )
     eg.normalize(project, config(project), "001-auth", ["spec"])
-    log = (feature / "clarifications.md").read_text()
+    log = (feature / "clarifications.md").read_text(encoding="utf-8")
     assert log.count("Q: Which IdP?") == 1
     assert "## Session 2026-12-05\n\n- Q: Lockout? → A: 5 attempts" in log
-    assert "Clarifications" not in (feature / "spec.md").read_text()
+    assert "Clarifications" not in (feature / "spec.md").read_text(encoding="utf-8")
 
 
 def test_normalize_reports_findings_without_feature(project, capsys):
@@ -162,15 +162,15 @@ def test_adr_lifecycle(project):
     eg.scaffold(project, cfg, quiet=True)
     first = eg.adr_new(project, cfg, "Use PostgreSQL for persistence")
     assert first.name == "0001-use-postgresql-for-persistence.md"
-    assert "status: proposed" in first.read_text()
+    assert "status: proposed" in first.read_text(encoding="utf-8")
     second = eg.adr_new(project, cfg, "Use DynamoDB for persistence", "proposed", supersedes="1")
-    assert "Supersedes [ADR-0001](0001-use-postgresql-for-persistence.md)." in second.read_text()
-    assert "status: superseded by ADR-0002" in first.read_text()
+    assert "Supersedes [ADR-0001](0001-use-postgresql-for-persistence.md)." in second.read_text(encoding="utf-8")
+    assert "status: superseded by ADR-0002" in first.read_text(encoding="utf-8")
     eg.adr_set_status(project, cfg, "ADR-0002", "accepted")
     records = {r["id"]: r for r in eg.list_adrs(project, cfg)}
     assert records["ADR-0002"]["status"] == "accepted"
     assert records["ADR-0002"]["title"] == "Use DynamoDB for persistence"
-    index = (project / "docs/decisions/README.md").read_text()
+    index = (project / "docs/decisions/README.md").read_text(encoding="utf-8")
     assert (
         "| [ADR-0002](0002-use-dynamodb-for-persistence.md) | Use DynamoDB for persistence | accepted | 2026-12-11 |"
         in index
@@ -189,7 +189,7 @@ def test_living_spec_index(project):
         project / "docs/specs/auth.md", "---\ncapability: auth\nsummary: Sign-in and sessions\n---\n# Authentication\n"
     )
     eg.rebuild_indexes(project, cfg)
-    index = (project / "docs/specs/README.md").read_text()
+    index = (project / "docs/specs/README.md").read_text(encoding="utf-8")
     assert "| [Authentication](auth.md) | Sign-in and sessions |" in index
     specs = eg.list_living_specs(project, cfg)
     assert specs[0]["capability"] == "auth"
@@ -202,7 +202,7 @@ def test_changelog_add(project):
     assert eg.changelog_add(project, cfg, "Added", "Export orders as CSV")
     assert eg.changelog_add(project, cfg, "Added", "Filter orders by status")
     assert not eg.changelog_add(project, cfg, "Added", "Export orders as CSV")
-    text = (project / "CHANGELOG.md").read_text()
+    text = (project / "CHANGELOG.md").read_text(encoding="utf-8")
     unreleased = text.split("## [Unreleased]")[1]
     assert unreleased == (
         "\n\n### Added\n\n- Export orders as CSV\n- Filter orders by status\n\n### Fixed\n\n- Retry failed webhooks\n"
@@ -218,7 +218,7 @@ def test_changelog_keeps_released_sections(project):
         "# Changelog\n\n## [1.0.0] - 2026-11-01\n\n### Added\n\n- First release\n",
     )
     eg.changelog_add(project, cfg, "Changed", "Faster search")
-    text = (project / "CHANGELOG.md").read_text()
+    text = (project / "CHANGELOG.md").read_text(encoding="utf-8")
     assert text.index("## [Unreleased]") < text.index("### Changed") < text.index("## [1.0.0]")
     assert "- First release" in text
 
@@ -280,7 +280,7 @@ def test_cli_main(project, monkeypatch, capsys):
     assert eg.main(root + ["lint", "--format", "json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert data[0]["rule"] == "EG002" and data[0]["path"] == "docs/specs/auth.md"
-    (project / "docs/specs/auth.md").write_text("# Auth\n\nThe service supports OAuth.\n")
+    (project / "docs/specs/auth.md").write_text("# Auth\n\nThe service supports OAuth.\n", encoding="utf-8")
     assert eg.main(root + ["lint"]) == 0
     write(project / "specs/001-a/spec.md", "# S\n\nIt currently uses X.\n")
     assert eg.main(root + ["lint"]) == 0
@@ -300,7 +300,10 @@ def test_cli_main(project, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["feature_dir"] == "specs/001-a"
     assert eg.main(root + ["mark-archived", "--feature-dir", "specs/001-a", "--capabilities", "a"]) == 0
     assert eg.main(root + ["index"]) == 0
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b'{"tool_input":{"file_path":"docs/specs/auth.md"}}')))
+    monkeypatch.setattr(
+        "sys.stdin",
+        io.TextIOWrapper(io.BytesIO(b'{"tool_input":{"file_path":"docs/specs/auth.md"}}'), encoding="utf-8"),
+    )
     assert eg.main(root + ["guard"]) == 0
 
 
