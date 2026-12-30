@@ -3,7 +3,7 @@
 ## Development setup
 
 ```bash
-python3 -m pip install pytest ruff
+python3 -m pip install pytest pyyaml ruff
 uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.0
 python3 -m pytest
 ruff check . && ruff format --check .

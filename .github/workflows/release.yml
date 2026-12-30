@@ -46,7 +46,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           uv tool install specify-cli --from "git+https://github.com/github/spec-kit.git@v1.5.0"
-          python -m pip install pytest
+          python -m pip install pytest pyyaml
           python scripts/check_versions.py --tag "$TAG"
           python -m pytest
           python scripts/package.py

@@ -275,7 +275,7 @@ added title line. For byte-identical files, use one of these:
 
 ```bash
 git clone https://github.com/scf-12/sdd-evergreen && cd sdd-evergreen
-python3 -m pip install pytest ruff
+python3 -m pip install pytest pyyaml ruff
 python3 -m pytest                  # unit tests
 uv tool install specify-cli --from git+https://github.com/github/spec-kit.git@v1.5.0
 python3 -m pytest                  # unit and Spec Kit end-to-end tests
