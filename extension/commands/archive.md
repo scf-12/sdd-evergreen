@@ -9,7 +9,7 @@ scripts:
 # Evergreen Archive
 
 After implementation, the feature folder becomes a change record and the
-living specs in `docs/specs/` are updated to describe the system as it now is.
+living specs are updated to describe the system as it now is.
 
 ## User Input
 
@@ -27,6 +27,9 @@ Run it from the repository root as
 `.specify/extensions/evergreen/scripts/bash/evergreen.sh <args>`
 (PowerShell: `.specify/extensions/evergreen/scripts/powershell/evergreen.ps1 <args>`).
 
+The CLI prints the project's folders as JSON. In the steps below, `paths.<key>` and
+`templates.<key>` are values of that JSON.
+
 ## Steps
 
 1. Run `{SCRIPT}` and parse the JSON.
@@ -39,11 +42,12 @@ Run it from the repository root as
    the living specs listed in the JSON.
 3. Map the feature to capabilities. Prefer existing living specs; create a new
    capability only when no existing one fits. A feature can touch several.
-4. For each capability, update `docs/specs/<capability>.md` in place, or create it
-   from `.specify/extensions/evergreen/templates/living-spec-template.md`:
+4. For each capability, update `<paths.living_specs>/<capability>.md` in place, or
+   create it from the template at `templates.living_spec`:
    - Write requirements and scenarios as the current behavior, in the present
-     tense, using MUST / SHOULD / MAY. Keep requirement IDs stable
-     (`<PREFIX>-NNN`); give new requirements the next free number.
+     tense, in the language of the existing living specs, using MUST / SHOULD / MAY.
+     Keep requirement IDs stable (`<PREFIX>-NNN`); give new requirements the next
+     free number.
    - Rewrite modified requirements in place. Delete removed behavior.
    - Fill the `capability` and `summary` front matter.
    - List the ADRs in force under Governing Decisions.
@@ -59,8 +63,8 @@ Run it from the repository root as
    `changelog <Added|Changed|Deprecated|Removed|Fixed|Security> "<entry>"`.
    Write entries for users of the system, one line each, without internal task
    IDs.
-8. Run `index`, then `lint docs/specs`. Fix every error and rerun until it reports
-   zero errors.
+8. Run `index`, then `lint <paths.living_specs>`. Fix every error and rerun
+   until it reports zero errors.
 9. Run `mark-archived --capabilities <slug,slug>`.
 10. Report: the living specs created or updated, the ADRs accepted or rejected,
     and the changelog entries added.

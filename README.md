@@ -78,6 +78,7 @@ are exempt.
 | `EG003` | Time-anchored language | `now supports`, `previously used`, `as of v2`, `no longer supports`, `not yet implemented` |
 | `EG004` | Struck-through text | `~~Passwords expire every 30 days.~~` |
 | `EG005` | Embedded change report | `<!-- Sync Impact Report ... -->` |
+| `EG006` | Decision record without a recognized status (warning) | `status: under discussion` |
 
 Living specs, the constitution, `docs/**`, `README.md` and agent instruction
 files use the strict profile: every rule is an error. Feature artifacts use the
@@ -86,9 +87,14 @@ such as "the currently selected tab" or "accounts that are no longer active" is
 not reported. See [docs/rules.md](docs/rules.md) for the full rule reference and
 suppression comments.
 
+The built-in patterns are in English. `language: es` adds a Spanish pack, and
+`extra_patterns` adds patterns for any other language. See
+[docs/configuration.md](docs/configuration.md#documents-in-other-languages).
+
 ## Requirements
 
-- Spec Kit `>=1.4.0,<2.0.0` (tested with 1.5.0)
+- Spec Kit `>=1.4.0,<2.0.0` (CI runs the end-to-end tests with 1.4.0, 1.5.0 and
+  1.5.1)
 - Python 3.9 or newer on `PATH` (`python3` or `python`); the CLI uses the
   standard library only
 - Bash (macOS, Linux, WSL, Git Bash) or PowerShell
@@ -112,13 +118,23 @@ Install sdd-evergreen with the installer:
 curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash
 ```
 
-Or with the Spec Kit CLI directly (Windows PowerShell included):
+Spec Kit asks for confirmation before it installs an extension from a URL. The
+installer reads the answer from the terminal. Without a terminal (CI, containers,
+coding agents), pass `--yes` to confirm the download explicitly:
 
 ```bash
-specify extension add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.1.0/sdd-evergreen-extension-0.1.0.zip
-specify preset add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.1.0/sdd-evergreen-preset-0.1.0.zip
+curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --yes
+```
+
+`install.sh --help` lists every option. Or use the Spec Kit CLI directly (Windows
+PowerShell included):
+
+```bash
+specify extension add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.0/sdd-evergreen-extension-0.2.0.zip
+specify preset add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.0/sdd-evergreen-preset-0.2.0.zip
+bash .specify/extensions/evergreen/scripts/bash/evergreen.sh repair-skills   # see --no-model-invocation below
 bash .specify/extensions/evergreen/scripts/bash/evergreen.sh scaffold
-# PowerShell: .specify/extensions/evergreen/scripts/powershell/evergreen.ps1 scaffold
+# PowerShell: .specify/extensions/evergreen/scripts/powershell/evergreen.ps1 <command>
 ```
 
 Commit the result. The installer and the first hook run create:
@@ -133,6 +149,38 @@ CHANGELOG.md
 CLAUDE.md                    # evergreen rules block between <!-- EVERGREEN START/END -->
 .claude/settings.json        # PostToolUse guard (written by Spec Kit)
 ```
+
+The installer adds the machine-local files to `.gitignore` (`--no-gitignore` skips
+this). Commit the rest of `.specify/`:
+
+```gitignore
+# Spec Kit download cache
+.specify/extensions/.cache/
+# Render cache of --local and --ref installations
+.specify/extensions/evergreen/.specify-dev/
+# Machine-local configuration
+.specify/extensions/evergreen/local-config.yml
+```
+
+### Projects with `--no-model-invocation`
+
+`specify init --integration-options="--no-model-invocation"` marks the core skills
+with `disable-model-invocation: true`. Spec Kit resets that flag to `false` on the
+skills it composes during `specify preset add` and `specify preset remove`. The
+installer sets it again from the option recorded in `.specify/integration.json`. After
+a manual `specify preset` command, run:
+
+```bash
+bash .specify/extensions/evergreen/scripts/bash/evergreen.sh repair-skills
+```
+
+Composed skills carry `metadata.source: preset:evergreen-writing`. Spec Kit uses that
+marker to find the skills it restores on removal, so leave it in place. The
+extension's own skills keep `disable-model-invocation: false`, because the mandatory
+hooks need the agent to invoke them. To leave the core skills untouched, install with
+`--no-preset`; the hooks and the guard work without the preset.
+
+### Other sources
 
 To install from a git branch, tag or commit instead of a release, or from a
 local checkout:
@@ -165,9 +213,11 @@ $EG lint --format json docs/specs
 $EG adr new "Use PostgreSQL for persistence" --status proposed
 $EG adr new "Use DynamoDB for persistence" --supersedes 1
 $EG adr status 2 accepted
+$EG adr migrate --dry-run                  # body metadata to front matter
 $EG changelog Added "Export orders as CSV"
 $EG context --json
 $EG index
+$EG paths
 ```
 
 A CI step that keeps the repository evergreen:
@@ -189,6 +239,7 @@ paths:
 scopes:
   history:
     - docs/meetings/**
+language: es          # Spanish lint patterns and ADR statuses
 rules:
   EG003: warning
 ```
@@ -196,13 +247,29 @@ rules:
 ## Upgrading and removal
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --yes --version 0.2.0
+curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --uninstall
+```
 
+Upgrades keep `evergreen-config.yml`, `local-config.yml` and the project templates in
+`.specify/evergreen/templates/`. Removal keeps the documents and `CHANGELOG.md`.
+
+`--uninstall` runs these steps, which also work by hand:
+
+```bash
 specify preset remove evergreen-writing
+bash .specify/extensions/evergreen/scripts/bash/evergreen.sh repair-skills
 specify extension remove evergreen
 ```
 
-Removal keeps the documents in `docs/` and `CHANGELOG.md`.
+Spec Kit regenerates the core skills when it removes a preset. `repair-skills` sets
+`disable-model-invocation` again and deletes any evergreen rules left in them. The
+result has the original instructions and flags, with different YAML quoting and an
+added title line. For byte-identical files, use one of these:
+
+- `git checkout <commit> -- .claude/skills`, with a commit from before the installation.
+- `specify integration upgrade claude --force`. It also overwrites customized files in
+  `.specify/templates/` and `.specify/scripts/`, so commit them first.
 
 ## Development
 

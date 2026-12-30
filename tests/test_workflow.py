@@ -4,8 +4,8 @@ import json
 
 import pytest
 
+from conftest import REPO_ROOT, write
 from conftest import evergreen as eg
-from conftest import write
 
 SPEC_WITH_CLARIFICATIONS = """# Feature Specification: Auth
 
@@ -312,3 +312,192 @@ def test_find_project_root(project, monkeypatch):
     nested.mkdir(parents=True)
     monkeypatch.chdir(nested)
     assert eg.find_project_root() == project.resolve()
+
+
+CONFIG = ".specify/extensions/evergreen/evergreen-config.yml"
+
+
+def test_normalize_moves_spanish_clarifications(project):
+    write(project / CONFIG, "language: es\n")
+    spec = write(
+        project / "specs/001-a/spec.md",
+        "# S\n\n## Aclaraciones\n\n### Sesión 2026-12-02\n\n- P: ¿IdP? → R: Okta\n\n## Requisitos\n\nTexto.\n",
+    )
+    eg.normalize(project, config(project), "001-a", ["spec"])
+    assert "Aclaraciones" not in spec.read_text(encoding="utf-8")
+    log = (project / "specs/001-a/clarifications.md").read_text(encoding="utf-8")
+    assert "## Sesión 2026-12-02\n\n- P: ¿IdP? → R: Okta" in log
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("**Version**: 1.1.0 | **Ratified**: 2026-03-01 | **Last Amended**: 2026-05-04", "2026-05-04"),
+        ("**Version**: 1.0.0 | **Ratified**: 2026-03-01 | **Last Amended**: TODO", "2026-03-01"),
+        ("Versión: 1.1.0 | Ratificada: 2026-03-01 | Última enmienda: 2026-05-04", "2026-05-04"),
+        ("**Version**: 1.0.0", "2026-12-11"),
+    ],
+)
+def test_amendment_log_uses_the_constitution_date(project, line, expected):
+    write(
+        project / ".specify/memory/constitution.md",
+        f"<!--\nSync Impact Report\nVersion change: 1.0.0 → 1.1.0\n-->\n# C\n\n{line}\n",
+    )
+    eg.move_constitution_report(project, config(project))
+    log = (project / "docs/history/constitution-amendments.md").read_text(encoding="utf-8")
+    assert f"## {expected}: 1.0.0 → 1.1.0" in log
+
+
+def test_project_templates_take_precedence(project):
+    templates = project / ".specify/evergreen/templates"
+    write(templates / "agent-rules.md", "## Documentación perenne\n\nLas decisiones van en `{{DECISIONS}}/`.\n")
+    write(templates / "decisions-index.md", "| ADR | Decisión | Estado | Fecha |\n| --- | --- | --- | --- |\n")
+    write(templates / "living-specs-index-empty.md", "_Sin especificaciones._\n")
+    write(templates / "adr-template.md", "---\nstatus: {{STATUS}}\ndate: {{DATE}}\n---\n# {{TITLE}}\n\n## Contexto\n")
+    write(templates / "living-spec-template.md", "# {{TITLE}}\n")
+    cfg = config(project)
+    eg.scaffold(project, cfg, quiet=True)
+    assert eg.scaffold(project, cfg, quiet=True) == []
+    agent = (project / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "Las decisiones van en `docs/decisions/`." in agent and "Documents describe" not in agent
+    assert "_Sin especificaciones._" in (project / "docs/specs/README.md").read_text(encoding="utf-8")
+    eg.adr_new(project, cfg, "Decisión única")
+    second = eg.adr_new(project, cfg, "Otra", supersedes="1")
+    assert "Supersedes [ADR-0001](0001-decision-unica.md)." in second.read_text(encoding="utf-8")
+    index = (project / "docs/decisions/README.md").read_text(encoding="utf-8")
+    assert "| ADR | Decisión | Estado | Fecha |" in index and "| ADR | Decision |" not in index
+    assert eg.feature_status(project, cfg, None)["templates"] == {
+        "living_spec": ".specify/evergreen/templates/living-spec-template.md"
+    }
+
+
+BODY_ADR = "# Usar PostgreSQL\n\n- Estado: aceptada\n- **Fecha**: 2025-04-01\n\n## Contexto\n\nTexto.\n"
+
+
+def test_unknown_status_is_reported_everywhere(project, capsys):
+    root = ["--root", str(project)]
+    write(project / "docs/decisions/0001-usar-postgresql.md", BODY_ADR)
+    assert eg.list_adrs(project, config(project))[0]["status"] == "unknown"
+    assert eg.main([*root, "context"]) == 0
+    out = capsys.readouterr().out
+    assert "unrecognized status" in out and "ADR-0001 [aceptada] Usar PostgreSQL" in out
+    assert "omitted" not in out
+    for command in (["context", "--json"], ["index"]):
+        assert eg.main([*root, *command]) == 0
+        assert "0001-usar-postgresql.md: unrecognized ADR status 'aceptada'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ["language: es\n", "status_aliases:\n  aceptada: accepted\n"])
+def test_status_aliases(project, capsys, text):
+    write(project / CONFIG, text)
+    write(project / "docs/decisions/0001-usar-postgresql.md", BODY_ADR)
+    record = eg.list_adrs(project, config(project))[0]
+    assert (record["status"], record["status_label"], record["date"]) == ("accepted", "aceptada", "2025-04-01")
+    assert eg.main(["--root", str(project), "context"]) == 0
+    captured = capsys.readouterr()
+    assert "Decisions in force: `docs/decisions/`\n- ADR-0001 [accepted]" in captured.out
+    assert "unrecognized" not in captured.out + captured.err
+
+
+def test_status_words(project):
+    write(project / CONFIG, "language: es\n")
+    cfg = config(project)
+    assert eg.canonical_status("Superseded by ADR-0002", cfg) == "superseded by ADR-0002"
+    assert eg.canonical_status("Reemplazada por ADR-0002", cfg) == "superseded"
+    assert eg.canonical_status("acceptedish", cfg) == "unknown"
+    assert eg.canonical_status("", cfg) == "unknown"
+
+
+def test_adr_migrate(project, capsys):
+    root = ["--root", str(project)]
+    write(project / CONFIG, "language: es\n")
+    listed = write(project / "docs/decisions/0001-usar-postgresql.md", BODY_ADR)
+    section = write(project / "docs/decisions/0002-b.md", "# B\n\n## Status\n\nAccepted\n\n## Context\n\nText.\n")
+    kept = "---\nstatus: accepted\n---\n# C\n\n- Status: rejected\n"
+    both = write(project / "docs/decisions/0003-c.md", kept)
+    assert eg.main([*root, "adr", "migrate", "--dry-run"]) == 0
+    assert capsys.readouterr().out.count("would change") == 2
+    assert listed.read_text(encoding="utf-8") == BODY_ADR
+    assert eg.main([*root, "adr", "migrate"]) == 0
+    assert listed.read_text(encoding="utf-8") == (
+        "---\nstatus: aceptada\ndate: 2025-04-01\n---\n\n# Usar PostgreSQL\n\n## Contexto\n\nTexto.\n"
+    )
+    assert section.read_text(encoding="utf-8") == "---\nstatus: Accepted\n---\n\n# B\n\n## Context\n\nText.\n"
+    assert both.read_text(encoding="utf-8") == kept
+    capsys.readouterr()
+    assert eg.main([*root, "adr", "migrate"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_adr_status_command_migrates_and_validates(project):
+    root = ["--root", str(project)]
+    adr = write(project / "docs/decisions/0001-usar-postgresql.md", BODY_ADR)
+    assert eg.main([*root, "adr", "status", "1", "rejected"]) == 0
+    text = adr.read_text(encoding="utf-8")
+    assert "status: rejected" in text and "Estado" not in text
+    for args in (["status", "1", "rechazada"], ["status", "1", "superseded"], ["new", "X", "--status", "rejected"]):
+        with pytest.raises(SystemExit):
+            eg.main([*root, "adr", *args])
+
+
+def test_configured_paths_reach_messages_and_documents(project, capsys):
+    root = ["--root", str(project)]
+    write(
+        project / CONFIG,
+        "paths:\n  decisions: docs/adr\n  history: docs/log\n  changelog: NEWS.md\n  living_specs: docs/caps\n",
+    )
+    assert eg.main([*root, "scaffold"]) == 0
+    write(project / "docs/caps/a.md", "# A\n\n## History\n")
+    assert eg.guard(project, config(project), '{"tool_input": {"file_path": "docs/caps/a.md"}}') == 2
+    generated = capsys.readouterr().err
+    for name in ("CLAUDE.md", "docs/log/README.md", "docs/caps/README.md"):
+        generated += (project / name).read_text(encoding="utf-8")
+    generated += next((project / "docs/adr").glob("0000-*.md")).read_text(encoding="utf-8")
+    assert "docs/adr" in generated and "NEWS.md" in generated and "docs/log" in generated
+    for default in ("docs/decisions", "docs/history", "docs/specs", "CHANGELOG.md"):
+        assert default not in generated
+    assert eg.main([*root, "paths"]) == 0
+    assert json.loads(capsys.readouterr().out)["decisions"] == "docs/adr"
+
+
+def test_agent_instructions_name_no_default_folder():
+    files = [*(REPO_ROOT / "extension/commands").glob("*.md"), *(REPO_ROOT / "preset").rglob("*.md")]
+    assert len(files) > 10
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for default in ("docs/specs", "docs/decisions", "docs/history", "CHANGELOG.md"):
+            assert default not in text, f"{path.name}: {default}"
+
+
+SKILL = "---\nname: speckit-plan\ndisable-model-invocation: false\n---\n\nBody\n"
+RULES_SECTION = "\n\n## Evergreen Documentation Rules (sdd-evergreen)\n\n- Rule.\n"
+
+
+def _integration(project, no_invocation):
+    settings = {"claude": {"parsed_options": {"no_model_invocation": no_invocation}}}
+    write(project / ".specify/integration.json", json.dumps({"integration_settings": settings}))
+
+
+def test_repair_skills(project):
+    skills = project / ".claude/skills"
+    plan = write(skills / "speckit-plan/SKILL.md", SKILL + RULES_SECTION)
+    own = write(skills / "speckit-evergreen-lint/SKILL.md", SKILL)
+    write(project / ".specify/presets/.registry", json.dumps({"presets": {"evergreen-writing": {}}}))
+    _integration(project, False)
+    assert eg.repair_skills(project) == []
+    _integration(project, True)
+    assert eg.repair_skills(project) == [".claude/skills/speckit-plan/SKILL.md"]
+    fixed = SKILL.replace("false", "true")
+    assert plan.read_text(encoding="utf-8") == fixed + RULES_SECTION
+    assert eg.repair_skills(project) == []
+    assert own.read_text(encoding="utf-8") == SKILL
+    # The preset is gone but its rules are still in the skill.
+    write(project / ".specify/presets/.registry", json.dumps({"presets": {}}))
+    write(plan, fixed + RULES_SECTION + "\n## Other preset\n\nText.\n")
+    eg.repair_skills(project)
+    assert plan.read_text(encoding="utf-8") == fixed + "\n## Other preset\n\nText.\n"
+
+
+def test_repair_skills_adds_a_missing_flag():
+    text = "---\nname: speckit-plan\n---\n\ndisable-model-invocation: false\n"
+    assert eg.disable_model_invocation(text) == text.replace("plan\n---", "plan\ndisable-model-invocation: true\n---")

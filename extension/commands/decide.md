@@ -8,8 +8,9 @@ scripts:
 
 # Evergreen Decide
 
-Turn architecturally significant decisions into ADRs in `docs/decisions/`, so the
-reasoning lives in an immutable record instead of inside specs and plans.
+Turn architecturally significant decisions into ADRs in the project's decisions
+folder (`paths.decisions` in the JSON of step 1), so the reasoning
+lives in an immutable record instead of inside specs and plans.
 
 ## User Input
 
@@ -41,7 +42,8 @@ Run it from the repository root as
    - it sets a quality attribute (security, performance, availability, cost);
    - it constrains future features or deviates from the constitution.
    Library-internal choices, naming and task ordering are not significant.
-4. Check the existing ADRs. If an accepted ADR already covers the decision, do not
+4. Check the existing ADRs. When an ADR has the status `unknown`, read it and treat
+   it as possibly accepted. If an accepted ADR already covers the decision, do not
    duplicate it: reference it. If the decision contradicts an accepted ADR, the
    new ADR supersedes it: pass `--supersedes <number>` and tell the user.
 5. For each significant decision, run the CLI with

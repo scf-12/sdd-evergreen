@@ -27,5 +27,6 @@ The end-to-end tests in `tests/test_speckit_integration.py` run only when the
    `__version__` constant in `extension/scripts/python/evergreen.py`, the
    `VERSION` default in `scripts/install.sh` and the install URLs in `README.md`.
 2. Move the `[Unreleased]` entries in `CHANGELOG.md` under the new version.
-3. Tag the commit `vX.Y.Z` and push the tag. The release workflow verifies the
-   versions, runs the tests, builds both archives and publishes the GitHub release.
+3. Merge to `main`. The release workflow finds a version without a GitHub release,
+   verifies the versions, runs the tests, builds both archives, and publishes the tag
+   `vX.Y.Z` with its release. A push that keeps a published version releases nothing.

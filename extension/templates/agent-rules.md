@@ -8,6 +8,7 @@ affected statements in place, in the present tense.
 - Record the reasoning behind a significant decision as an ADR in `{{DECISIONS}}/`.
 - Record user-visible changes in `{{CHANGELOG}}` under `[Unreleased]`.
 - Record clarification Q&A in `{{FEATURES}}/<feature>/clarifications.md`.
+- Constitution amendment reports live in `{{HISTORY}}/`.
 - Current behavior per capability lives in `{{LIVING_SPECS}}/`; read it before
   specifying or planning.
 - `evergreen.sh lint` reports violations; fix them before finishing a task.
