@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: evergreen
   name: "Evergreen Docs"
-  version: "0.1.0"
+  version: "0.2.0"
   description: "Keeps SDD documents current-state only: living specs, MADR decision records, a changelog and a write-time lint guard"
   author: "scf-12"
   repository: "https://github.com/scf-12/sdd-evergreen"

@@ -14,6 +14,9 @@ Each file is classified by the first matching scope list.
 | `strict` | `docs/**/*.md`, `.specify/memory/**/*.md`, `README.md`, `CLAUDE.md`, `AGENTS.md` | Every rule is an error |
 | `feature` | `specs/**/*.md` | `EG003` is a warning; the other rules are errors |
 
+The scopes also cover the folders configured in `paths`; see
+[configuration.md](configuration.md#keys).
+
 Files outside every scope are not linted. The guard blocks errors only.
 
 ## EG001 history-section
@@ -76,7 +79,25 @@ when it matters.
 
 An HTML comment containing a Sync Impact Report or a `Version change:` line, as
 written by `/speckit.constitution`. The normalize command moves it to
-`docs/history/constitution-amendments.md`.
+`docs/history/constitution-amendments.md`. The log entry is dated with the
+constitution's Last Amended date, else its Ratified date, else the current day.
+
+## EG006 adr-status
+
+A decision record whose status is missing or not recognized. It is a warning in every
+profile; `rules.EG006` changes the severity. Records in the decisions folder are exempt
+from the other rules. See
+[configuration.md](configuration.md#decision-record-status).
+
+## Spanish pack
+
+Enabled with `language: es`.
+
+| Rule | Reported | Not reported |
+| --- | --- | --- |
+| `EG001` | `Historial`, `Historial de cambios`, `Registro de cambios`, `Control de cambios`, `Aclaraciones`, `Sesión YYYY-MM-DD`, `Actualizaciones`, `Revisiones`, `Notas de la versión`, `Versiones anteriores` | `Historial de pedidos`, `Control de versiones` |
+| `EG002` | `Última actualización: 2026-01-02`, `Actualizado: 2 de enero de 2026`, `**NUEVO**:`, `(actualizado)`, `(eliminado en v2)`, `NUEVO: …`, `- P: … → R: …`, `Cambio de versión: …` | `Última actualización: fecha del último cambio`, `- nuevo: pedido recién creado` |
+| `EG003` | `ya no soporta`, `aún no está implementado`, `por ahora`, `actualmente usa`, `antes se llamaba`, `hasta ahora`, `de ahora en adelante`, `se renombró`, `última versión al`, `en una futura versión` | `la vista Hoy`, `antes de guardar`, `desde el hito 1 hasta el hito 3`, `cuentas que ya no están activas`, `aún no tiene cuenta`, `de 18 años en adelante`, `si se cambió la contraseña`, `el pedido pasa a ser definitivo` |
 
 ## Suppressions
 
@@ -87,4 +108,5 @@ written by `/speckit.constitution`. The normalize command moves it to
 | `<!-- evergreen-ignore-file -->` anywhere | Skips the file |
 
 Project-wide: `allow_patterns` (lines never reported), `rules` (severity per rule)
-and `extra_temporal_patterns` (additional `EG003` patterns) in the configuration.
+and `extra_patterns` (additional `EG001`, `EG002` and `EG003` patterns) in the
+configuration.

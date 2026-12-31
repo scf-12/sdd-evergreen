@@ -12,13 +12,13 @@ extension/                         Spec Kit extension "evergreen"
 ├── scripts/python/evergreen.py    the CLI: lint, guard, normalize, scaffold, adr, changelog
 ├── scripts/bash/evergreen.sh      launcher (Python 3.9+ lookup)
 ├── scripts/powershell/evergreen.ps1
-├── templates/                     scaffolded documents, ADR and living-spec templates
+├── templates/                     scaffolded documents, index headers, ADR and living-spec templates
 └── evergreen-config.template.yml  copied to the project as evergreen-config.yml
 preset/                            Spec Kit preset "evergreen-writing"
 ├── preset.yml                     append-strategy contributions to core commands
 ├── commands/*.md                  evergreen rules appended to /speckit.* commands
 └── templates/constitution-principle.md
-scripts/install.sh                 installs both packages from a release or a checkout
+scripts/install.sh                 installs, upgrades and removes both packages
 scripts/package.py                 builds the release archives
 ```
 
@@ -78,10 +78,34 @@ runs it with its own Python interpreter on every platform. The dispatcher
 propagates the exit status; Claude Code treats status 2 from a `PostToolUse` hook
 as feedback for the agent.
 
+## Skill invocation flags
+
+The extension's skills are generated with `disable-model-invocation: false`, also in
+projects initialized with `--no-model-invocation`. This is intentional: the lifecycle
+hooks are mandatory, and the agent runs them by invoking the hook's skill. Spec Kit
+applies `--no-model-invocation` to the core command skills only, for the same reason.
+
+Spec Kit keeps that option in memory while `specify init` or `specify integration
+upgrade` runs. `specify preset add` and `specify preset remove` render the core skills
+without it, so the flag falls back to `false`. `evergreen.py repair-skills` reads the
+option from `.specify/integration.json` and sets the flag again; `scripts/install.sh`
+calls it after every preset change. See
+[ADR-0007](decisions/0007-repair-core-skills-after-preset-changes.md).
+
+## Paths in agent instructions
+
+Spec Kit renders command files once, at installation, and knows nothing about
+`evergreen-config.yml`. Command and preset texts therefore name no folder. They refer
+to the output of the CLI (`paths` and `templates` in the JSON of `feature`) or to the
+evergreen block of the agent instruction file, which `scaffold` renders with the
+configured paths.
+
 ## Scaffolding
 
 `scaffold` is idempotent and runs at the start of `context`, `normalize`, `adr` and
 `feature`. It creates missing files only, except for two managed regions that it
 rewrites: the block between `<!-- EVERGREEN START -->` and `<!-- EVERGREEN END -->`
 in the agent instruction file, and the index tables between
-`<!-- evergreen:index:start -->` and `<!-- evergreen:index:end -->`.
+`<!-- evergreen:index:start -->` and `<!-- evergreen:index:end -->`. Both regions come
+from templates that a project can override; see
+[configuration.md](configuration.md#project-templates).

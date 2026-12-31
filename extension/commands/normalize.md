@@ -26,7 +26,7 @@ script invocation.
    - moves the `## Clarifications` section of `spec.md` into the feature's
      `clarifications.md` log (the answers stay applied in the spec body);
    - moves the Sync Impact Report comment out of the constitution into
-     `docs/history/constitution-amendments.md`;
+     `constitution-amendments.md` in the project's history folder;
    - lints the feature folder, the constitution and the living specs, and prints
      every finding with its rule and line.
 2. For each finding with severity `error`, rewrite the reported line in place so
@@ -34,8 +34,8 @@ script invocation.
    - Delete change notes, dated update markers, struck-through text and
      version-to-version narration; keep only the resulting statement.
    - If the removed text carried a reason that matters, record it with
-     `/speckit.evergreen.decide` (decision) or as a `CHANGELOG.md` entry
-     (user-visible change). Do not move it into another evergreen document.
+     `/speckit.evergreen.decide` (decision) or as an entry in the
+     changelog that the script prints (user-visible change). Do not move it into another evergreen document.
    - Do not change the meaning of requirements while rewording.
 3. For findings with severity `warning`, rewrite the sentence when a timeless
    phrasing is equally precise. Otherwise leave it.

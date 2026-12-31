@@ -126,3 +126,55 @@ def test_invalid_value_types_fall_back_to_defaults(project, yaml_backend, capsys
 def test_unterminated_flow_collection_is_rejected():
     with pytest.raises(ValueError):
         eg.parse_simple_yaml("paths: [unclosed\n")
+
+
+CONFIG = ".specify/extensions/evergreen/evergreen-config.yml"
+
+
+def test_scopes_follow_paths(project, yaml_backend, capsys):
+    write(
+        project / CONFIG,
+        "paths:\n  decisions: ./docs/adr/\n  history: docs/log\n  changelog: docs/CAMBIOS.md\n"
+        "  living_specs: capabilities\n  features: features\n  constitution: gov/constitution.md\n",
+    )
+    config = eg.load_config(project)
+    assert config["paths"]["decisions"] == "docs/adr"
+    for path in ("docs/adr/0001-x.md", "docs/log/a.md", "docs/CAMBIOS.md", "features/001-a/research.md"):
+        assert eg.classify(path, config) is None, path
+    assert eg.classify("capabilities/auth.md", config) == "strict"
+    assert eg.classify("gov/constitution.md", config) == "strict"
+    assert eg.classify("features/001-a/spec.md", config) == "feature"
+    assert eg.scope_problems(config) == []
+    # An ADR in the configured folder is not blocked by the guard.
+    write(project / "docs/adr/0001-x.md", "# X\n\n## History\n")
+    assert eg.guard(project, config, '{"tool_input": {"file_path": "docs/adr/0001-x.md"}}') == 0
+
+
+def test_lint_warns_when_scopes_and_paths_disagree(project, capsys):
+    write(
+        project / CONFIG,
+        "replace_scopes: true\npaths:\n  decisions: docs/adr\nscopes:\n  history:\n    - CHANGELOG.md\n    - docs/history/**\n",
+    )
+    assert eg.main(["--root", str(project), "lint"]) == 0
+    assert "paths.decisions (docs/adr) has scope strict, expected history" in capsys.readouterr().err
+
+
+def test_patterns_languages_and_aliases(project, yaml_backend, capsys):
+    write(
+        project / CONFIG,
+        'language: es\nextra_patterns:\n  EG001:\n    - "bitácora\\\\b"\n  EG003:\n    - \'\\bderzeit\\b\'\n    - "(unclosed"\n'
+        "  EG009:\n    - x\nstatus_aliases:\n  vigente: accepted\n  raro: whatever\n",
+    )
+    config = eg.load_config(project)
+    err = capsys.readouterr().err
+    assert config["language"] == ["es"]
+    assert config["extra_patterns"] == {"EG001": ["bitácora\\b"], "EG003": ["\\bderzeit\\b"]}
+    assert config["status_aliases"] == {"vigente": "accepted"}
+    for message in ("invalid pattern in 'extra_patterns.EG003'", "'extra_patterns.EG009'", "'status_aliases.raro'"):
+        assert message in err
+
+
+def test_unknown_language_is_reported(project, yaml_backend, capsys):
+    write(project / CONFIG, "language: [es, xx]\n")
+    assert eg.load_config(project)["language"] == ["es"]
+    assert "unknown language 'xx'; available: en, es" in capsys.readouterr().err

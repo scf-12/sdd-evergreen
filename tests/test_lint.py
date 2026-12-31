@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
+
 import pytest
 
 from conftest import evergreen as eg
+from conftest import write
 
 
 def rules(text, profile="strict"):
@@ -231,3 +234,168 @@ def test_findings_are_sorted_and_located():
 )
 def test_classify(path, expected):
     assert eg.classify(path, eg.DEFAULT_CONFIG) == expected
+
+
+SPANISH = {**eg.DEFAULT_CONFIG, "language": ["es"]}
+
+
+def rules_es(line, config=SPANISH):
+    return [f.rule for f in eg.lint_text(f"# Doc\n\n{line}\n", "doc.md", "strict", config)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "## Historial",
+        "## Historial de cambios",
+        "## Registro de cambios",
+        "## Control de cambios",
+        "## Registro de decisiones",
+        "## 3. Aclaraciones",
+        "### Sesión 2026-12-02",
+        "## Actualizaciones",
+        "## Notas de la versión",
+        "## ¿Qué hay de nuevo?",
+        "## Versiones anteriores",
+        "## Cambios desde v1",
+    ],
+)
+def test_spanish_history_headings(line):
+    assert "EG001" in rules_es(line)
+    assert rules_es(line, eg.DEFAULT_CONFIG) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "## Historial de pedidos",
+        "## Control de versiones",
+        "## Gestión de sesiones",
+        "## Actualizaciones de inventario",
+    ],
+)
+def test_spanish_domain_headings_are_not_history(line):
+    assert rules_es(line) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Última actualización: 2026-01-02",
+        "**Última actualización**: marzo de 2026",
+        "- **Última modificación:** 2 de enero de 2026",
+        "Actualizado: 2026-01-02 - se añade MFA",
+        "Modificado el: 02/01/2026",
+        "> **Nota de actualización**: nuevo alcance",
+        "Fe de erratas: el límite es 10.",
+        "MFA es obligatorio (actualizado).",
+        "El TTL (cambiado en v2) es de 1 hora.",
+        "**NUEVO**: exportar a CSV",
+        "- **Nuevo:** exportar a CSV",
+        "| **Obsoleto** | opción |",
+        "NUEVO: exportar a CSV",
+        "- P: ¿Qué IdP? → R: Okta",
+        "* P: ¿Retención? -> R: 30 días",
+        "Cambio de versión: 1.0.0",
+    ],
+)
+def test_spanish_revision_markers(line):
+    assert "EG002" in rules_es(line)
+    assert "EG002" not in rules_es(line, eg.DEFAULT_CONFIG)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- **Última actualización**: fecha del último cambio del pedido",
+        "- nuevo: pedido recién creado",
+        "- Actualización: el usuario edita su perfil",
+        "El correo se envía al **nuevo** responsable.",
+        "**Estado**: borrador",
+        "**Creado**: 2026-12-01",
+        "- P: probabilidad del riesgo",
+    ],
+)
+def test_spanish_revision_marker_false_positives(line):
+    assert rules_es(line) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "El importador ya no soporta XML.",
+        "La clave ya no es necesaria.",
+        "Los webhooks aún no están implementados.",
+        "El cliente todavía no admite SSO.",
+        "Por ahora la caché está en memoria.",
+        "A partir de ahora las rutas exigen token.",
+        "La API actualmente usa REST.",
+        "El servicio ahora se incluye en el plan base.",
+        "El campo antes se llamaba user_id.",
+        "Originalmente era un proceso por lotes.",
+        "Hasta ahora el límite es 10.",
+        "De ahora en adelante todo requiere sesión.",
+        "En adelante, todo requiere sesión.",
+        "La columna se renombró.",
+        "Los campos se eliminaron del contrato.",
+        "Última versión al 3 de marzo.",
+        "Se admite en una futura versión.",
+    ],
+)
+def test_spanish_time_anchored_language(line):
+    assert "EG003" in rules_es(line)
+    assert rules_es(line, eg.DEFAULT_CONFIG) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "La vista Hoy muestra las tareas del día.",
+        "El sistema valida los datos antes de guardar.",
+        "El paso 2 ocurre después del paso 1.",
+        "El plan cubre desde el hito 1 hasta el hito 3.",
+        "Las cuentas que ya no están activas se archivan.",
+        "Si el usuario aún no tiene cuenta, se muestra el registro.",
+        "Aplica a personas de 18 años en adelante.",
+        "Al aprobarse, el borrador pasa a ser definitivo.",
+        "Si se cambió la contraseña, las sesiones se revocan.",
+        "Los elementos que se eliminaron van a la papelera.",
+        "La pestaña actualmente seleccionada se resalta.",
+        "Una cuenta nueva empieza con un perfil vacío.",
+    ],
+)
+def test_spanish_time_anchored_false_positives(line):
+    assert rules_es(line) == []
+
+
+@pytest.mark.parametrize(
+    "rule,pattern,reported,ignored",
+    [
+        ("EG001", "verlauf", "## Verlauf", "## Verlauf der Bestellung"),
+        ("EG002", r"^stand:\s*\d", "Stand: 2026-01-02", "Der Stand: offen"),
+        ("EG003", r"\bderzeit\b", "Derzeit nutzt die API REST.", "Die API nutzt REST."),
+    ],
+)
+def test_extra_patterns(rule, pattern, reported, ignored):
+    config = {**eg.DEFAULT_CONFIG, "extra_patterns": {rule: [pattern]}}
+    assert rules_es(reported, config) == [rule]
+    assert rules_es(ignored, config) == []
+    assert rules_es(reported, eg.DEFAULT_CONFIG) == []
+
+
+def test_adr_status_rule(project, capsys):
+    root = ["--root", str(project)]
+    write(project / "docs/decisions/0001-a.md", "# A\n\n- Estado: en debate\n")
+    write(project / "docs/decisions/0002-b.md", "---\nstatus: accepted\n---\n# B\n")
+    assert eg.main([*root, "lint", "--format", "json"]) == 0
+    findings = json.loads(capsys.readouterr().out)
+    assert [(f["rule"], f["severity"], f["path"]) for f in findings] == [
+        ("EG006", "warning", "docs/decisions/0001-a.md")
+    ]
+    assert eg.main([*root, "lint", "docs/decisions/0002-b.md", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    config = project / ".specify/extensions/evergreen/evergreen-config.yml"
+    write(config, "rules:\n  EG006: error\n")
+    assert eg.main([*root, "lint"]) == 1
+    write(config, "rules:\n  EG006: off\n")
+    assert eg.main([*root, "lint", "--warnings-as-errors"]) == 0

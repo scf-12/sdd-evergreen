@@ -5,11 +5,14 @@ Skipped unless `specify` is on PATH or SPECIFY_BIN points at it. CI installs the
 pinned Spec Kit release before running this module.
 """
 
+import functools
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -133,3 +136,87 @@ def test_release_archives_install(tmp_path):
         names = archive.namelist()
     assert "extension.yml" in names and "scripts/python/evergreen.py" in names
     assert not any(name.startswith("tests/") for name in names)
+
+
+CORE = ("specify", "clarify", "plan", "tasks", "implement", "constitution", "converge")
+INSTALLER = (REPO_ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+
+
+def install_env(**extra):
+    path = f"{Path(SPECIFY).parent}{os.pathsep}{os.environ.get('PATH', '')}"
+    return {**os.environ, "PATH": path, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", **extra}
+
+
+def pipe_installer(project, *args, check=True, **env):
+    """Run the installer like `curl | bash -s -- args`, without a controlling terminal."""
+    command = ["bash", "-s", "--", *args]
+    return run(command, project, check=check, input=INSTALLER, env=install_env(**env), start_new_session=True)
+
+
+def init_project(root):
+    options = "--integration-options=--no-model-invocation"
+    run([SPECIFY, "init", "app", "--integration", "claude", "--script", "sh", "--ignore-agent-tools", options], root)
+    return root / "app"
+
+
+def skill(project, name):
+    text = (project / ".claude/skills" / f"speckit-{name}" / "SKILL.md").read_text(encoding="utf-8")
+    front, body = text[4:].split("\n---\n", 1)
+    return front, body
+
+
+@pytest.fixture(scope="module")
+def release_url(tmp_path_factory):
+    """Serve the packaged archives like a GitHub release."""
+    dist = tmp_path_factory.mktemp("dist")
+    run([sys.executable, str(REPO_ROOT / "scripts" / "package.py"), "--out", str(dist)], REPO_ROOT)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(dist))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_release_install_without_terminal_needs_yes(tmp_path, release_url):
+    project = init_project(tmp_path)
+    result = pipe_installer(project, check=False, EVERGREEN_RELEASE_BASE_URL=release_url)
+    assert result.returncode == 1
+    assert "Pass --yes" in result.stderr
+    assert not (project / ".specify/extensions/evergreen").exists()
+
+
+def test_no_model_invocation_survives_install_upgrade_and_uninstall(tmp_path, release_url):
+    project = init_project(tmp_path)
+    original = {name: skill(project, name) for name in CORE}
+    assert all("disable-model-invocation: true" in front for front, _ in original.values())
+    template = project / ".specify/templates/plan-template.md"
+    template.write_text("# Custom plan\n", encoding="utf-8")
+    (project / ".gitignore").write_text("node_modules/", encoding="utf-8")
+
+    pipe_installer(project, "--yes", EVERGREEN_RELEASE_BASE_URL=release_url)
+    override = project / ".specify/evergreen/templates/agent-rules.md"
+    override.parent.mkdir(parents=True)
+    override.write_text("Reglas del proyecto.\n", encoding="utf-8")
+    pipe_installer(project, "--yes", EVERGREEN_RELEASE_BASE_URL=release_url)
+
+    for name in CORE:
+        front, body = skill(project, name)
+        assert "disable-model-invocation: true" in front, name
+        assert "## Evergreen Documentation Rules (sdd-evergreen)" in body, name
+    # Mandatory hooks need the agent to invoke the extension's skills.
+    assert "disable-model-invocation: true" not in skill(project, "evergreen-normalize")[0]
+    assert "Reglas del proyecto." in (project / "CLAUDE.md").read_text(encoding="utf-8")
+    ignored = (project / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ignored[0] == "node_modules/"
+    for entry in (".cache/", "evergreen/.specify-dev/", "evergreen/local-config.yml"):
+        assert ignored.count(f".specify/extensions/{entry}") == 1
+
+    pipe_installer(project, "--uninstall")
+    for name in CORE:
+        front, body = skill(project, name)
+        assert "disable-model-invocation: true" in front, name
+        assert f"source: templates/commands/{name}.md" in front, name
+        # Spec Kit adds a title line when it restores a skill.
+        assert body.split("Skill\n", 1)[1].split() == original[name][1].split(), name
+    assert not (project / ".claude/skills/speckit-evergreen-lint").exists()
+    assert template.read_text(encoding="utf-8") == "# Custom plan\n"

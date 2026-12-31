@@ -19,6 +19,8 @@ hook. Subcommands:
     adr        Create ADRs, change ADR status, list ADRs.
     changelog  Add an entry to the Unreleased section of CHANGELOG.md.
     index      Regenerate the living-spec and decision indexes.
+    paths      Print the configured project paths as JSON.
+    repair-skills  Restore Spec Kit skill settings that a preset change resets.
 """
 
 from __future__ import annotations
@@ -30,11 +32,12 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 EXTENSION_ID = "evergreen"
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -45,19 +48,22 @@ TEMPLATES_DIR = EXTENSION_DIR / "templates"
 # Configuration
 # ---------------------------------------------------------------------------
 
-DEFAULT_CONFIG: Dict[str, Any] = {
-    "paths": {
-        "living_specs": "docs/specs",
-        "decisions": "docs/decisions",
-        "history": "docs/history",
-        "changelog": "CHANGELOG.md",
-        "features": "specs",
-        "constitution": ".specify/memory/constitution.md",
-    },
-    # Agent instruction files that receive the evergreen rules block.
-    # "auto" picks the file for the active Spec Kit integration.
-    "agent_files": "auto",
-    "scopes": {
+DEFAULT_PATHS: Dict[str, str] = {
+    "living_specs": "docs/specs",
+    "decisions": "docs/decisions",
+    "history": "docs/history",
+    "changelog": "CHANGELOG.md",
+    "features": "specs",
+    "constitution": ".specify/memory/constitution.md",
+    # Project templates that take precedence over the ones in the extension.
+    # Outside the extension folder, which Spec Kit replaces on every upgrade.
+    "templates": ".specify/evergreen/templates",
+}
+
+
+def default_scopes(paths: Dict[str, str]) -> Dict[str, List[str]]:
+    """Default scope globs plus the globs that cover the configured ``paths``."""
+    scopes = {
         # Append-only or record-keeping artifacts. Never linted.
         "history": [
             "CHANGELOG.md",
@@ -87,15 +93,47 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "feature": [
             "specs/**/*.md",
         ],
-    },
+    }
+    features = paths["features"]
+    derived = {
+        "history": [
+            paths["changelog"],
+            f"{paths['decisions']}/**",
+            f"{paths['history']}/**",
+            f"{features}/*/clarifications.md",
+            f"{features}/*/research.md",
+            f"{features}/*/checklists/**",
+        ],
+        "strict": [f"{paths['living_specs']}/**/*.md", paths["constitution"]],
+        "feature": [f"{features}/**/*.md"],
+    }
+    for name, patterns in derived.items():
+        for pattern in patterns:
+            if pattern not in scopes[name] and not matches_any(pattern.replace("*", "x"), scopes[name]):
+                scopes[name].append(pattern)
+    return scopes
+
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "paths": dict(DEFAULT_PATHS),
+    # Agent instruction files that receive the evergreen rules block.
+    # "auto" picks the file for the active Spec Kit integration.
+    "agent_files": "auto",
+    # Built-in language packs enabled in addition to English, e.g. "es".
+    "language": [],
+    "scopes": {},  # filled with default_scopes() below
     "rules": {
         # Set a rule to "off", "warning" or "error" to override the profile
         # severity, e.g. EG003: "off".
     },
-    # Extra regular expressions treated as EG003 (time-anchored language).
+    # Extra regular expressions per rule: EG001 (whole heading), EG002, EG003.
+    "extra_patterns": {},
+    # Extra regular expressions treated as EG003; same as extra_patterns.EG003.
     "extra_temporal_patterns": [],
     # Regular expressions; matching lines are never reported.
     "allow_patterns": [],
+    # ADR status words mapped to the canonical English status.
+    "status_aliases": {},
 }
 
 CONFIG_RELATIVE_PATHS = (
@@ -121,7 +159,12 @@ def _parse_scalar(raw: str) -> Any:
     if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
         inner = text[1:-1]
         if text[0] == '"':
-            return bytes(inner, "utf-8").decode("unicode_escape")
+            # Decode escape by escape: decoding the whole string would garble accents.
+            return re.sub(
+                r"\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[\x00-\x7f])",
+                lambda m: "/" if m.group(0) == "\\/" else m.group(0).encode("ascii").decode("unicode_escape"),
+                inner,
+            )
         return inner.replace("''", "'")
     lowered = text.lower()
     if lowered in ("true", "yes", "on"):
@@ -262,9 +305,33 @@ def _validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
     def warn(key: str) -> None:
         print(f"sdd-evergreen: ignoring invalid config value for {key!r}", file=sys.stderr)
 
+    def valid_regexes(key: str, patterns: List[str]) -> List[str]:
+        valid = []
+        for pattern in patterns:
+            try:
+                re.compile(pattern, _I)
+            except re.error as exc:
+                print(f"sdd-evergreen: ignoring invalid pattern in {key!r}: {pattern!r}: {exc}", file=sys.stderr)
+                continue
+            valid.append(pattern)
+        return valid
+
+    def is_string_list(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
     for key, default in DEFAULT_CONFIG.items():
         value = config.get(key)
-        if key == "agent_files":
+        if key == "language":
+            languages = [value] if isinstance(value, str) else value
+            if not is_string_list(languages):
+                warn(key)
+                languages = []
+            for name in languages:
+                if name != "en" and name not in LANGUAGE_PACKS:
+                    known = ", ".join(["en", *sorted(LANGUAGE_PACKS)])
+                    print(f"sdd-evergreen: unknown language {name!r}; available: {known}", file=sys.stderr)
+            config[key] = [name for name in languages if name in LANGUAGE_PACKS]
+        elif key == "agent_files":
             if not (isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))):
                 warn(key)
                 config[key] = copy.deepcopy(default)
@@ -275,9 +342,21 @@ def _validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             for sub_key, sub_value in list(value.items()):
                 expected = default.get(sub_key)
-                if key == "paths" and not isinstance(sub_value, str):
+                if key == "paths":
+                    if not isinstance(sub_value, str) or not _clean_path(sub_value):
+                        warn(f"{key}.{sub_key}")
+                        value[sub_key] = expected
+                    else:
+                        value[sub_key] = _clean_path(sub_value)
+                elif key == "extra_patterns":
+                    if sub_key not in EXTENSIBLE_RULES or not is_string_list(sub_value):
+                        warn(f"{key}.{sub_key}")
+                        del value[sub_key]
+                    else:
+                        value[sub_key] = valid_regexes(f"{key}.{sub_key}", sub_value)
+                elif key == "status_aliases" and sub_value not in ADR_STATUSES:
                     warn(f"{key}.{sub_key}")
-                    value[sub_key] = expected
+                    del value[sub_key]
                 elif key == "scopes" and not (
                     isinstance(sub_value, list) and all(isinstance(v, str) for v in sub_value)
                 ):
@@ -285,10 +364,20 @@ def _validate_config(config: Dict[str, Any]) -> Dict[str, Any]:
                     value[sub_key] = copy.deepcopy(expected) if expected is not None else []
             for sub_key, sub_default in default.items():
                 value.setdefault(sub_key, copy.deepcopy(sub_default))
-        elif isinstance(default, list) and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-            warn(key)
-            config[key] = copy.deepcopy(default)
+        elif isinstance(default, list):
+            if not is_string_list(value):
+                warn(key)
+                config[key] = copy.deepcopy(default)
+            else:
+                config[key] = valid_regexes(key, value)
     return config
+
+
+def _clean_path(value: str) -> str:
+    cleaned = value.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.rstrip("/")
 
 
 def load_yaml(text: str) -> Any:
@@ -302,6 +391,7 @@ def load_yaml(text: str) -> Any:
 
 def load_config(root: Path) -> Dict[str, Any]:
     config = copy.deepcopy(DEFAULT_CONFIG)
+    scope_layers: List[Tuple[bool, Dict[str, Any]]] = []
     for relative in CONFIG_RELATIVE_PATHS:
         path = root / relative
         if not path.is_file():
@@ -320,15 +410,26 @@ def load_config(root: Path) -> Dict[str, Any]:
                 print("sdd-evergreen: ignoring invalid config value for 'scopes'", file=sys.stderr)
             config = _deep_merge(config, data)
             if isinstance(scopes, dict):
-                for name, patterns in scopes.items():
-                    if not (isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)):
-                        print(f"sdd-evergreen: ignoring invalid config value for 'scopes.{name}'", file=sys.stderr)
-                        continue
-                    if replace_scopes or name not in config["scopes"]:
-                        config["scopes"][name] = list(patterns)
-                    else:
-                        merged = config["scopes"][name] + [p for p in patterns if p not in config["scopes"][name]]
-                        config["scopes"][name] = merged
+                scope_layers.append((replace_scopes, scopes))
+
+    # The default globs follow the configured paths, so they are computed once
+    # every file is merged; the scope lists of the files apply on top.
+    configured = config["paths"] if isinstance(config.get("paths"), dict) else {}
+    paths = dict(DEFAULT_PATHS)
+    for key in DEFAULT_PATHS:
+        value = configured.get(key)
+        if isinstance(value, str) and _clean_path(value):
+            paths[key] = _clean_path(value)
+    config["scopes"] = default_scopes(paths)
+    for replace_scopes, scopes in scope_layers:
+        for name, patterns in scopes.items():
+            if not (isinstance(patterns, list) and all(isinstance(p, str) for p in patterns)):
+                print(f"sdd-evergreen: ignoring invalid config value for 'scopes.{name}'", file=sys.stderr)
+                continue
+            if replace_scopes or name not in config["scopes"]:
+                config["scopes"][name] = list(patterns)
+            else:
+                config["scopes"][name] += [p for p in patterns if p not in config["scopes"][name]]
     return _validate_config(config)
 
 
@@ -412,6 +513,30 @@ def classify(relative: str, config: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+DEFAULT_CONFIG["scopes"] = default_scopes(DEFAULT_PATHS)
+
+
+def scope_problems(config: Dict[str, Any]) -> List[str]:
+    """Configured paths whose scope does not match their role."""
+    paths = config["paths"]
+    expected = (
+        ("decisions", f"{paths['decisions']}/0001-x.md", None),
+        ("history", f"{paths['history']}/x.md", None),
+        ("changelog", paths["changelog"], None),
+        ("living_specs", f"{paths['living_specs']}/x.md", "strict"),
+        ("features", f"{paths['features']}/001-x/spec.md", "feature"),
+    )
+    problems = []
+    for key, sample, scope in expected:
+        actual = classify(sample, config)
+        if actual != scope:
+            problems.append(
+                f"paths.{key} ({paths[key]}) has scope {actual or 'history'}, expected {scope or 'history'}; "
+                "adjust paths or scopes in evergreen-config.yml"
+            )
+    return problems
+
+
 def iter_markdown_files(root: Path) -> Iterable[Path]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -445,8 +570,8 @@ RULES: Dict[str, Rule] = {
         "EG001",
         "history-section",
         "History section inside an evergreen document",
-        "Move the history out: decisions to docs/decisions (ADR), release notes to "
-        "CHANGELOG.md, clarification Q&A to <feature>/clarifications.md. Keep only "
+        "Move the history out: decisions to {{DECISIONS}}/ (ADR), release notes to "
+        "{{CHANGELOG}}, clarification Q&A to <feature>/clarifications.md. Keep only "
         "the resulting current-state statements here.",
     ),
     "EG002": Rule(
@@ -454,7 +579,7 @@ RULES: Dict[str, Rule] = {
         "revision-marker",
         "Revision marker or change log entry",
         "Rewrite the statement as the current state and drop the marker; git and "
-        "CHANGELOG.md already record when and how it changed.",
+        "{{CHANGELOG}} already record when and how it changed.",
     ),
     "EG003": Rule(
         "EG003",
@@ -473,7 +598,14 @@ RULES: Dict[str, Rule] = {
         "EG005",
         "embedded-change-report",
         "Embedded change report",
-        "Run the evergreen normalize command, which moves the report to docs/history/.",
+        "Run the evergreen normalize command, which moves the report to {{HISTORY}}/.",
+    ),
+    "EG006": Rule(
+        "EG006",
+        "adr-status",
+        "Decision record without a recognized status",
+        "Set the status with `evergreen.sh adr status <number> <status>`, map the word in "
+        "status_aliases, or run `evergreen.sh adr migrate` to move body metadata to front matter.",
     ),
 }
 
@@ -611,6 +743,140 @@ TEMPORAL_PATTERNS: List[Tuple[str, str]] = [
 ]
 
 STRIKETHROUGH = re.compile(r"~~[^~\n]+~~")
+
+
+@dataclass
+class LanguagePack:
+    """Patterns and words of one language. Matching ignores case."""
+
+    history_headings: List[str]  # each one matches a whole heading
+    revision_markers: List[Tuple[str, str]]
+    temporal: List[Tuple[str, str]]
+    clarifications: str  # whole heading of the clarification log section
+    statuses: Dict[str, str]
+
+
+_ES_MONTHS = (
+    r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre"
+    r"|ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic)\b\.?"
+)
+_ES_DATE = (
+    rf"(?:\d{{4}}-\d{{2}}|\d{{1,2}}[/.-]\d{{1,2}}[/.-]\d{{2,4}}|\d{{1,2}}\s+(?:de\s+)?{_ES_MONTHS}"
+    rf"|{_ES_MONTHS}\s+(?:de(?:l)?\s+)?\d{{4}})"
+)
+_ES_CHANGED = r"(?:nuev|actualizad|modificad|cambiad|añadid|agregad|eliminad|revisad|editad|reemplazad|renombrad)[oa]s?|obsolet[oa]s?"
+_ES_START = r"^\s*(?:[-*+>]\s+)?(?:\*\*|__)?"
+_ES_COLON = r"\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*"
+_ES_SUPPORTS = (
+    r"(?:soportan?|admiten?|permiten?|usan?|utilizan?|requieren?|necesitan?|existen?|aplican?|incluyen?"
+    r"|(?:es|son)\s+(?:necesari|compatible|posible|obligatori|recomendad)\w*|(?:está|están)\s+(?:soportad|disponible|en\s+uso)\w*)"
+)
+
+LANGUAGE_PACKS: Dict[str, LanguagePack] = {
+    "es": LanguagePack(
+        history_headings=[
+            r"historial(?:\s+de(?:l)?\s+(?:cambios|revisiones|versiones|ediciones|actualizaciones|enmiendas|decisiones|documento))?",
+            r"(?:registro|control|bit[áa]cora)\s+de\s+(?:cambios|revisiones|actualizaciones|enmiendas)",
+            r"registro\s+de\s+decisiones",
+            r"aclaraciones|registro\s+de\s+aclaraciones",
+            r"sesi[óo]n\s+\d{4}-\d{2}-\d{2}",
+            r"actualizaciones|revisiones|enmiendas",
+            r"notas\s+de\s+(?:la\s+)?(?:versi[óo]n|lanzamiento)",
+            r"¿?qu[ée]\s+hay\s+de\s+nuevo\??",
+            r"versiones\s+(?:anteriores|previas)",
+            r"(?:cambios|novedades)\s+(?:desde|en|de)\s+(?:la\s+)?(?:v(?:ersi[óo]n)?\s*\d|[úu]ltima\s+versi[óo]n).*",
+        ],
+        revision_markers=[
+            (
+                rf"{_ES_START}[úu]ltima\s+(?:actualizaci[óo]n|modificaci[óo]n|revisi[óo]n|edici[óo]n){_ES_COLON}{_ES_DATE}",
+                "last-updated marker",
+            ),
+            (
+                rf"{_ES_START}(?:actualizad|modificad|revisad|editad|cambiad)[oa](?:\s+el)?{_ES_COLON}{_ES_DATE}",
+                "dated revision marker",
+            ),
+            (
+                rf"{_ES_START}(?:nota\s+de\s+(?:actualizaci[óo]n|revisi[óo]n|edici[óo]n)|fe\s+de\s+erratas)(?:\*\*|__)?\s*:",
+                "revision note",
+            ),
+            (
+                rf"[(\[](?:{_ES_CHANGED})(?:\s+(?:en|el|desde)\s+[^)\]]{{1,40}})?[)\]]",
+                "inline change tag",
+            ),
+            (
+                rf"(?:^\s*(?:[-*+]\s+)?|\|\s*)(?:\*\*|__)(?:{_ES_CHANGED})(?:\*\*|__)"
+                rf"|(?:\*\*|__)(?:{_ES_CHANGED})(?:\*\*|__)\s*[:\-–—]|(?:\*\*|__)(?:{_ES_CHANGED}):(?:\*\*|__)",
+                "emphasized change tag",
+            ),
+            (r"(?-i:\b(?:NUEV[OA]S?|ACTUALIZAD[OA]S?|MODIFICAD[OA]S?|CAMBIAD[OA]S?)\b)\s*:", "change label"),
+            (r"^\s*[-*+]\s*P:\s.*(?:→|->)\s*R:", "clarification log entry"),
+            (r"^\s*(?:[-*+]\s+)?cambio\s+de\s+versi[óo]n\s*:", "version transition"),
+        ],
+        temporal=[
+            (rf"\bya\s+no\s+(?:se\s+)?{_ES_SUPPORTS}\b", "relative to an earlier state"),
+            (
+                rf"\b(?:aún|todavía)\s+no\s+(?:se\s+)?(?:{_ES_SUPPORTS}\b"
+                r"|(?:ha|han|está|están)\s+(?:sido\s+)?(?:implementad|soportad|definid|decidid|diseñad|especificad)\w*)",
+                "anticipates a later state",
+            ),
+            (
+                r"\b(?:por ahora|por el momento|de momento|a partir de ahora|desde ahora)\b",
+                "anchored to a point in time",
+            ),
+            (
+                r"\b(?:ahora|actualmente)\s+(?:se\s+)?(?:soporta|admite|permite|usa|utiliza|requiere|incluye|es|son|está|están|hay|tiene)n?\b",
+                "relative to an earlier state",
+            ),
+            (
+                r"\b(?:antes|anteriormente|originalmente|previamente)\s+(?:se\s+)?(?:usaba|utilizaba|llamaba|era|tenía|contaba|estaba|había)n?\b",
+                "relative to an earlier state",
+            ),
+            (
+                r"\b(?:desde entonces|hasta ahora)\b|\bde\s+(?:ahora|aquí|hoy)\s+en\s+adelante\b|(?:^|[.;]\s+)en\s+adelante,",
+                "anchored to a point in time",
+            ),
+            # Conditions and relative clauses describe events of the domain
+            # ("si se cambió la contraseña"), not of the document.
+            (
+                r"(?<!\bsi )(?<!\bque )(?<!\bcuando )(?<!\bdonde )(?<!\bno )"
+                r"\bse\s+(?:renombr|cambi|reemplaz|elimin|añadi|agreg)(?:ó|aron|eron)\b",
+                "narrates a change",
+            ),
+            (r"\b[úu]ltima\s+(?:actualización|release|versión)\s+al\b", "anchored to a point in time"),
+            (
+                r"\ben\s+(?:una|la|las|el|un)\s+(?:futur[oa]s?|pr[óo]xim[oa]s?)\s+(?:versi[óo]n|versiones|release|iteraci[óo]n|fase)\b",
+                "anticipates a later state",
+            ),
+        ],
+        clarifications=r"(?:registro\s+de\s+)?aclaraciones",
+        statuses={
+            "aceptada": "accepted",
+            "aceptado": "accepted",
+            "aprobada": "accepted",
+            "aprobado": "accepted",
+            "propuesta": "proposed",
+            "propuesto": "proposed",
+            "rechazada": "rejected",
+            "rechazado": "rejected",
+            "obsoleta": "deprecated",
+            "obsoleto": "deprecated",
+            "reemplazada": "superseded",
+            "reemplazado": "superseded",
+            "sustituida": "superseded",
+            "sustituido": "superseded",
+        },
+    ),
+}
+
+# Rules that accept project-specific patterns through extra_patterns.
+EXTENSIBLE_RULES = ("EG001", "EG002", "EG003")
+ADR_STATUSES = ("proposed", "accepted", "rejected", "deprecated", "superseded")
+
+
+def language_packs(config: Dict[str, Any]) -> List[LanguagePack]:
+    return [LANGUAGE_PACKS[name] for name in config.get("language") or [] if name in LANGUAGE_PACKS]
+
+
 IMPACT_REPORT = re.compile(r"sync\s+impact\s+report|^\s*version\s+change\s*:", _I)
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -637,6 +903,16 @@ class Finding:
         return f'{self.path}:{self.line}:{self.column}: {self.rule} [{self.severity}] {self.message}: "{self.excerpt}"'
 
 
+def path_values(config: Dict[str, Any]) -> Dict[str, str]:
+    """Template placeholders for the configured paths: ``{{DECISIONS}}`` and so on."""
+    return {key.upper(): value for key, value in config["paths"].items()}
+
+
+def rule_hints(config: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    values = path_values(config or DEFAULT_CONFIG)
+    return {rule.id: render(rule.hint, values) for rule in RULES.values()}
+
+
 def _mask(text: str) -> str:
     """Blank out inline code, link targets and URLs, keeping column offsets."""
 
@@ -655,11 +931,34 @@ def _clean_heading(text: str) -> str:
     return text.strip().rstrip(":").strip()
 
 
+PROJECT_PATTERN = "project-specific pattern"
+
+
+def extra_patterns(config: Dict[str, Any], rule_id: str) -> List[Tuple[re.Pattern[str], str]]:
+    patterns = (config.get("extra_patterns") or {}).get(rule_id) or []
+    return [(re.compile(p, _I), PROJECT_PATTERN) for p in patterns]
+
+
+def compile_headings(config: Dict[str, Any]) -> List[re.Pattern[str]]:
+    patterns = [HISTORY_HEADING]
+    for pack in language_packs(config):
+        patterns += [re.compile(p, _I) for p in pack.history_headings]
+    return patterns + [p for p, _ in extra_patterns(config, "EG001")]
+
+
+def compile_markers(config: Dict[str, Any]) -> List[Tuple[re.Pattern[str], str]]:
+    patterns = list(REVISION_MARKERS)
+    for pack in language_packs(config):
+        patterns += [(re.compile(p, _I), why) for p, why in pack.revision_markers]
+    return patterns + extra_patterns(config, "EG002")
+
+
 def compile_temporal(config: Dict[str, Any]) -> List[Tuple[re.Pattern[str], str]]:
     patterns = [(re.compile(p, _I), why) for p, why in TEMPORAL_PATTERNS]
-    for extra in config.get("extra_temporal_patterns") or []:
-        patterns.append((re.compile(str(extra), _I), "project-specific pattern"))
-    return patterns
+    for pack in language_packs(config):
+        patterns += [(re.compile(p, _I), why) for p, why in pack.temporal]
+    patterns += [(re.compile(p, _I), PROJECT_PATTERN) for p in config.get("extra_temporal_patterns") or []]
+    return patterns + extra_patterns(config, "EG003")
 
 
 def lint_text(
@@ -678,10 +977,13 @@ def lint_text(
         level = "off" if value is False or value is None else str(value).lower()
         if rule_id in severities and level in ("off", "warning", "error"):
             severities[rule_id] = level
+    headings = compile_headings(config)
+    markers = compile_markers(config)
     temporal = compile_temporal(config)
     allow = [re.compile(str(p), _I) for p in (config.get("allow_patterns") or [])]
 
     findings: List[Finding] = []
+    hints = rule_hints(config)
 
     def report(rule_id: str, line_no: int, column: int, excerpt: str, detail: str = "") -> None:
         severity = severities.get(rule_id, "error")
@@ -690,7 +992,7 @@ def lint_text(
         rule = RULES[rule_id]
         message = rule.message + (f" ({detail})" if detail else "")
         findings.append(
-            Finding(path, line_no, column + 1, rule_id, severity, message, excerpt.strip()[:120], rule.hint)
+            Finding(path, line_no, column + 1, rule_id, severity, message, excerpt.strip()[:120], hints[rule_id])
         )
 
     lines = text.splitlines()
@@ -765,11 +1067,11 @@ def lint_text(
         heading = HEADING.match(masked)
         if heading:
             title = _clean_heading(heading.group(2) or "")
-            if title and HISTORY_HEADING.match(title):
+            if title and any(p.fullmatch(title) for p in headings):
                 report("EG001", line_no, 0, raw)
             # Headings are also checked for wording below.
 
-        for pattern, detail in REVISION_MARKERS:
+        for pattern, detail in markers:
             match = pattern.search(masked)
             if match:
                 report("EG002", line_no, match.start(), visible[match.start() : match.end() + 60], detail)
@@ -819,9 +1121,8 @@ def render_findings(findings: List[Finding], with_hints: bool = True) -> str:
     if with_hints and findings:
         out.append("")
         out.append("How to fix:")
-        for rule_id in sorted({f.rule for f in findings if f.rule in RULES}):
-            rule = RULES[rule_id]
-            out.append(f"  {rule_id} {rule.name}: {rule.hint}")
+        for rule_id, hint in sorted({f.rule: f.hint for f in findings if f.rule in RULES}.items()):
+            out.append(f"  {rule_id} {RULES[rule_id].name}: {hint}")
     return "\n".join(out)
 
 
@@ -913,7 +1214,8 @@ def extract_section(text: str, title_pattern: re.Pattern[str]) -> Tuple[Optional
 
 
 def slugify(value: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    ascii_value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_value.lower()).strip("-")
     return slug[:60].strip("-") or "decision"
 
 
@@ -936,8 +1238,14 @@ def write_if_changed(path: Path, content: str) -> bool:
     return True
 
 
-def load_template(name: str) -> str:
-    return (TEMPLATES_DIR / name).read_text(encoding="utf-8")
+def template_path(root: Path, config: Dict[str, Any], name: str) -> Path:
+    """The project's own template when it exists, otherwise the extension's."""
+    override = root / config["paths"]["templates"] / name
+    return override if override.is_file() else TEMPLATES_DIR / name
+
+
+def load_template(root: Path, config: Dict[str, Any], name: str) -> str:
+    return template_path(root, config, name).read_text(encoding="utf-8")
 
 
 def render(template: str, values: Dict[str, str]) -> str:
@@ -996,13 +1304,15 @@ def upsert_block(text: str, start: str, end: str, block: str) -> str:
 def scaffold(root: Path, config: Dict[str, Any], quiet: bool = False) -> List[str]:
     paths = config["paths"]
     changed: List[str] = []
-    values = {"DATE": today(), **{k.upper(): v for k, v in paths.items()}}
+    values = {"DATE": today(), **path_values(config)}
 
     files = {
-        Path(paths["living_specs"]) / "README.md": render(load_template("living-specs-readme.md"), values),
-        Path(paths["decisions"]) / "README.md": render(load_template("decisions-readme.md"), values),
-        Path(paths["history"]) / "README.md": render(load_template("history-readme.md"), values),
-        Path(paths["changelog"]): render(load_template("changelog.md"), values),
+        Path(paths["living_specs"]) / "README.md": render(
+            load_template(root, config, "living-specs-readme.md"), values
+        ),
+        Path(paths["decisions"]) / "README.md": render(load_template(root, config, "decisions-readme.md"), values),
+        Path(paths["history"]) / "README.md": render(load_template(root, config, "history-readme.md"), values),
+        Path(paths["changelog"]): render(load_template(root, config, "changelog.md"), values),
     }
     for relative, content in files.items():
         target = root / relative
@@ -1023,7 +1333,7 @@ def scaffold(root: Path, config: Dict[str, Any], quiet: bool = False) -> List[st
         )
         changed.append(relpath(created, root))
 
-    block = render(load_template("agent-rules.md"), values)
+    block = render(load_template(root, config, "agent-rules.md"), values)
     for name in agent_files(root, config):
         target = root / name
         current = target.read_text(encoding="utf-8") if target.exists() else ""
@@ -1042,7 +1352,72 @@ def scaffold(root: Path, config: Dict[str, Any], quiet: bool = False) -> List[st
 # ADRs, indexes, changelog
 # ---------------------------------------------------------------------------
 
-ADR_FILE = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
+ADR_FILE = re.compile(r"^(\d{4})-.+\.md$")
+ADR_FIELDS = {"status": "status", "estado": "status", "date": "date", "fecha": "date"}
+ADR_FIELD_LINE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?(status|estado|date|fecha)(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(\S.*?)\s*$", _I
+)
+
+
+def canonical_status(raw: str, config: Dict[str, Any]) -> str:
+    """Map an authored status to the canonical English one, or "unknown".
+
+    The remainder of an English status is kept ("superseded by ADR-0002").
+    """
+    value = raw.strip()
+    for status in ADR_STATUSES:
+        if re.match(rf"{status}\b", value, _I):
+            return status + value[len(status) :]
+    aliases: Dict[str, str] = {}
+    for pack in language_packs(config):
+        aliases.update(pack.statuses)
+    aliases.update(config.get("status_aliases") or {})
+    for alias in sorted(aliases, key=len, reverse=True):
+        if re.match(rf"{re.escape(alias)}(?!\w)", value, _I):
+            return aliases[alias]
+    return "unknown"
+
+
+def adr_body_fields(body: str) -> Tuple[Dict[str, str], str]:
+    """Read status and date from the body of an ADR without front matter.
+
+    Two layouts are recognized: ``- Status: accepted`` lines above the first
+    second-level heading, and a ``## Status`` section holding one line.
+    Returns the fields and the body without them.
+    """
+    lines = body.splitlines(keepends=True)
+    fields: Dict[str, str] = {}
+    drop: set[int] = set()
+    first_section = len(lines)
+    for i, raw in enumerate(lines):
+        heading = HEADING.match(raw.rstrip("\n"))
+        if heading and len(heading.group(1)) > 1:
+            first_section = i
+            break
+        match = ADR_FIELD_LINE.match(raw)
+        if match:
+            key = ADR_FIELDS[match.group(1).lower()]
+            if key not in fields:
+                fields[key] = re.sub(r"[*_`]+$", "", match.group(2)).strip()
+                drop.add(i)
+    fence = False
+    for i in range(first_section, len(lines)):
+        if FENCE.match(lines[i]):
+            fence = not fence
+        heading = None if fence else HEADING.match(lines[i].rstrip("\n"))
+        key = ADR_FIELDS.get(_clean_heading(heading.group(2) or "").lower()) if heading else None
+        if key is None or key in fields:
+            continue
+        end = next((j for j in range(i + 1, len(lines)) if HEADING.match(lines[j].rstrip("\n"))), len(lines))
+        content = [line.strip() for line in lines[i + 1 : end] if line.strip()]
+        if content:
+            fields[key] = re.sub(r"^(?:[-*+]\s+)?[*_`]*|[*_`]*$", "", content[0])
+            if len(content) == 1:
+                drop.update(range(i, end))
+    if not drop:
+        return fields, body
+    kept = "".join(line for i, line in enumerate(lines) if i not in drop)
+    return fields, re.sub(r"\n{3,}", "\n\n", kept)
 
 
 def list_adrs(root: Path, config: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -1058,18 +1433,75 @@ def list_adrs(root: Path, config: Dict[str, Any]) -> List[Dict[str, str]]:
         meta, body = split_front_matter(text)
         title = first_heading(body)
         title = re.sub(r"^ADR-\d{4}:\s*", "", title)
+        fields = adr_body_fields(body)[0]
+        authored = meta.get("status") or fields.get("status", "")
         records.append(
             {
                 "number": match.group(1),
                 "id": f"ADR-{match.group(1)}",
                 "title": title,
-                "status": meta.get("status", "unknown"),
-                "date": meta.get("date", ""),
+                "status": canonical_status(authored, config),
+                "status_label": authored or "unknown",
+                "date": meta.get("date") or fields.get("date", ""),
                 "file": path.name,
                 "path": relpath(path, root),
             }
         )
     return records
+
+
+def unknown_status_adrs(adrs: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    return [a for a in adrs if a["status"] == "unknown"]
+
+
+def adr_status_findings(root: Path, config: Dict[str, Any], paths: Iterable[Path]) -> List[Finding]:
+    """EG006 for the ADRs among ``paths`` whose status is not recognized."""
+    value = (config.get("rules") or {}).get("EG006", "warning")
+    severity = "off" if value is False or value is None else str(value).lower()
+    if severity not in ("warning", "error"):
+        return []
+    wanted = {relpath(path, root) for path in paths}
+    hint = rule_hints(config)["EG006"]
+    return [
+        Finding(a["path"], 1, 1, "EG006", severity, RULES["EG006"].message, f"status: {a['status_label']}", hint)
+        for a in unknown_status_adrs(list_adrs(root, config))
+        if a["path"] in wanted and IGNORE_FILE not in (root / a["path"]).read_text(encoding="utf-8")
+    ]
+
+
+def migrate_adr_text(text: str) -> str:
+    """Move status and date from the body of an ADR to its front matter."""
+    meta, body = split_front_matter(text)
+    fields, remaining = adr_body_fields(body)
+    missing = {key: value for key, value in fields.items() if not meta.get(key)}
+    if not missing or (meta and any(meta.get(key) for key in fields)):
+        # Nothing to move, or front matter and body both carry metadata and
+        # only the author knows which one is right.
+        return text
+    head = text[: len(text) - len(body)]
+    result = head + remaining if head else "---\n---\n\n" + remaining.lstrip("\n")
+    for key in ("status", "date"):
+        if key in missing:
+            value = missing[key]
+            if re.search(r":\s|\s#|^[\[{&*!|>'\"%@`]", value):
+                value = json.dumps(value, ensure_ascii=False)
+            result = set_front_matter_value(result, key, value)
+    return result
+
+
+def adr_migrate(root: Path, config: Dict[str, Any], dry_run: bool = False) -> List[str]:
+    changed: List[str] = []
+    for record in list_adrs(root, config):
+        path = root / record["path"]
+        text = path.read_text(encoding="utf-8")
+        migrated = migrate_adr_text(text)
+        if migrated != text:
+            changed.append(record["path"])
+            if not dry_run:
+                write_text(path, migrated)
+    if changed and not dry_run:
+        rebuild_indexes(root, config)
+    return changed
 
 
 def adr_new(
@@ -1089,20 +1521,21 @@ def adr_new(
     number_str = f"{number:04d}"
     target = directory / f"{number_str}-{slugify(title)}.md"
     content = render(
-        load_template(body_template),
-        {"NUMBER": number_str, "TITLE": title, "STATUS": status, "DATE": today()},
+        load_template(root, config, body_template),
+        {**path_values(config), "NUMBER": number_str, "TITLE": title, "STATUS": status, "DATE": today()},
     )
     if supersedes:
         old = find_adr(root, config, supersedes)
         if old is None:
             raise SystemExit(f"adr: no ADR matches {supersedes!r}")
-        content = content.replace(
-            "## More Information\n",
-            f"## More Information\n\nSupersedes [ADR-{old['number']}]({old['file']}).\n",
-            1,
-        )
+        link = f"Supersedes [ADR-{old['number']}]({old['file']})."
+        section = "## More Information\n"
+        if section in content:
+            content = content.replace(section, f"{section}\n{link}\n", 1)
+        else:  # a project template with translated headings
+            content = content.rstrip("\n") + f"\n\n{link}\n"
         old_path = root / old["path"]
-        old_text = old_path.read_text(encoding="utf-8")
+        old_text = migrate_adr_text(old_path.read_text(encoding="utf-8"))
         write_text(old_path, set_front_matter_value(old_text, "status", f"superseded by ADR-{number_str}"))
     write_text(target, content)
     rebuild_indexes(root, config)
@@ -1124,7 +1557,7 @@ def adr_set_status(root: Path, config: Dict[str, Any], ref: str, status: str) ->
     if record is None:
         raise SystemExit(f"adr: no ADR matches {ref!r}")
     path = root / record["path"]
-    write_text(path, set_front_matter_value(path.read_text(encoding="utf-8"), "status", status))
+    write_text(path, set_front_matter_value(migrate_adr_text(path.read_text(encoding="utf-8")), "status", status))
     rebuild_indexes(root, config)
     return path
 
@@ -1163,22 +1596,22 @@ def rebuild_indexes(root: Path, config: Dict[str, Any]) -> List[str]:
     changed: List[str] = []
     specs = list_living_specs(root, config)
     if specs:
-        rows = ["| Capability | Summary |", "| --- | --- |"]
+        rows = [load_template(root, config, "living-specs-index.md").strip()]
         rows += [f"| [{s['title']}]({s['link']}) | {s['summary']} |" for s in specs]
         table = "\n".join(rows)
     else:
-        table = "_No living specs yet. The first `/speckit.evergreen.archive` run creates them._"
+        table = load_template(root, config, "living-specs-index-empty.md").strip()
     spec_index = root / config["paths"]["living_specs"] / "README.md"
     if _replace_index(spec_index, table):
         changed.append(relpath(spec_index, root))
 
     adrs = list_adrs(root, config)
     if adrs:
-        rows = ["| ADR | Decision | Status | Date |", "| --- | --- | --- | --- |"]
-        rows += [f"| [{a['id']}]({a['file']}) | {a['title']} | {a['status']} | {a['date']} |" for a in adrs]
+        rows = [load_template(root, config, "decisions-index.md").strip()]
+        rows += [f"| [{a['id']}]({a['file']}) | {a['title']} | {a['status_label']} | {a['date']} |" for a in adrs]
         table = "\n".join(rows)
     else:
-        table = "_No decisions recorded yet._"
+        table = load_template(root, config, "decisions-index-empty.md").strip()
     adr_index = root / config["paths"]["decisions"] / "README.md"
     if _replace_index(adr_index, table):
         changed.append(relpath(adr_index, root))
@@ -1194,7 +1627,7 @@ def changelog_add(root: Path, config: Dict[str, Any], change_type: str, entry: s
         raise SystemExit(f"changelog: type must be one of {', '.join(CHANGE_TYPES)}")
     path = root / config["paths"]["changelog"]
     if not path.exists():
-        write_text(path, render(load_template("changelog.md"), {"DATE": today()}))
+        write_text(path, render(load_template(root, config, "changelog.md"), {"DATE": today(), **path_values(config)}))
     text = path.read_text(encoding="utf-8")
     bullet = f"- {entry.strip()}"
     lines = text.splitlines()
@@ -1242,6 +1675,26 @@ def changelog_add(root: Path, config: Dict[str, Any], change_type: str, entry: s
 # ---------------------------------------------------------------------------
 
 CLARIFICATIONS_HEADING = re.compile(r"^clarifications?(?:\s+log)?$", _I)
+CONSTITUTION_DATES = (
+    r"(?:last\s+amended|última\s+(?:enmienda|modificación|actualización))",
+    r"(?:ratified|ratificad[ao])",
+)
+
+
+def clarifications_heading(config: Dict[str, Any]) -> re.Pattern[str]:
+    names = [r"clarifications?(?:\s+log)?"] + [pack.clarifications for pack in language_packs(config)]
+    return re.compile(rf"^(?:{'|'.join(names)})$", _I)
+
+
+def constitution_date(text: str) -> str:
+    """Last Amended date of the constitution, else Ratified, else today."""
+    for label in CONSTITUTION_DATES:
+        match = re.search(rf"\b{label}[*_]*\s*:[*_\s]*(\d{{4}}-\d{{2}}-\d{{2}})", text, _I)
+        if match:
+            return match.group(1)
+    return today()
+
+
 SYNC_REPORT_COMMENT = re.compile(r"<!--(?:(?!-->).)*?sync\s+impact\s+report.*?-->\s*", _I | re.DOTALL)
 
 
@@ -1269,11 +1722,11 @@ def resolve_feature_dir(root: Path, config: Dict[str, Any], explicit: Optional[s
     return None
 
 
-def move_clarifications(feature_dir: Path) -> Optional[str]:
+def move_clarifications(root: Path, config: Dict[str, Any], feature_dir: Path) -> Optional[str]:
     spec = feature_dir / "spec.md"
     if not spec.is_file():
         return None
-    section, remaining = extract_section(spec.read_text(encoding="utf-8"), CLARIFICATIONS_HEADING)
+    section, remaining = extract_section(spec.read_text(encoding="utf-8"), clarifications_heading(config))
     if section is None:
         return None
     body_lines = section.splitlines()[1:]
@@ -1281,7 +1734,8 @@ def move_clarifications(feature_dir: Path) -> Optional[str]:
     if log.exists():
         existing = log.read_text(encoding="utf-8")
     else:
-        existing = load_template("clarifications-log.md").replace("{{FEATURE}}", feature_dir.name)
+        values = {**path_values(config), "FEATURE": feature_dir.name}
+        existing = render(load_template(root, config, "clarifications-log.md"), values)
     additions: List[str] = []
     current_heading: Optional[str] = None
     for raw in body_lines:
@@ -1317,18 +1771,18 @@ def move_constitution_report(root: Path, config: Dict[str, Any]) -> Optional[str
     report_body = re.sub(r"^<!--\s*", "", report_body)
     report_body = re.sub(r"\s*-->$", "", report_body)
     version = re.search(r"version\s+change\s*:\s*(.+)", report_body, _I)
-    title = f"## {today()}" + (f": {version.group(1).strip()}" if version else "")
+    remaining = (text[: match.start()] + text[match.end() :]).lstrip("\n")
+    title = f"## {constitution_date(remaining)}" + (f": {version.group(1).strip()}" if version else "")
     log = root / config["paths"]["history"] / "constitution-amendments.md"
     if log.exists():
         existing = log.read_text(encoding="utf-8")
     else:
-        existing = load_template("constitution-amendments.md")
+        existing = render(load_template(root, config, "constitution-amendments.md"), path_values(config))
     entry = f"{title}\n\n```text\n{report_body.strip()}\n```\n"
     if report_body.strip() not in existing:
         existing = existing.rstrip("\n") + "\n\n" + entry
         log.parent.mkdir(parents=True, exist_ok=True)
         write_text(log, existing)
-    remaining = (text[: match.start()] + text[match.end() :]).lstrip("\n")
     write_text(constitution, remaining)
     return relpath(log, root)
 
@@ -1338,7 +1792,7 @@ def normalize(root: Path, config: Dict[str, Any], feature: Optional[str], target
     actions: List[str] = []
     feature_dir = resolve_feature_dir(root, config, feature)
     if "spec" in targets and feature_dir is not None:
-        moved = move_clarifications(feature_dir)
+        moved = move_clarifications(root, config, feature_dir)
         if moved:
             actions.append(
                 f"moved the Clarifications section of {relpath(feature_dir / 'spec.md', root)} to {relpath(feature_dir / 'clarifications.md', root)}"
@@ -1365,6 +1819,7 @@ def normalize(root: Path, config: Dict[str, Any], feature: Optional[str], target
     print("# sdd-evergreen normalize")
     print()
     print(f"Feature directory: {relpath(feature_dir, root) if feature_dir else 'not resolved'}")
+    print(f"Decisions: {config['paths']['decisions']}/  Changelog: {config['paths']['changelog']}")
     if actions:
         print("Actions:")
         for action in actions:
@@ -1413,6 +1868,7 @@ def feature_status(root: Path, config: Dict[str, Any], explicit: Optional[str]) 
     status["living_specs"] = list_living_specs(root, config)
     status["decisions"] = list_adrs(root, config)
     status["paths"] = config["paths"]
+    status["templates"] = {"living_spec": relpath(template_path(root, config, "living-spec-template.md"), root)}
     return status
 
 
@@ -1430,6 +1886,11 @@ def mark_archived(root: Path, config: Dict[str, Any], explicit: Optional[str], c
 # ---------------------------------------------------------------------------
 
 
+def warn_unknown_statuses(adrs: List[Dict[str, str]]) -> None:
+    for adr in unknown_status_adrs(adrs):
+        print(f"sdd-evergreen: {adr['path']}: unrecognized ADR status {adr['status_label']!r}", file=sys.stderr)
+
+
 def context(root: Path, config: Dict[str, Any], as_json: bool) -> int:
     scaffold(root, config, quiet=True)
     specs = list_living_specs(root, config)
@@ -1437,6 +1898,7 @@ def context(root: Path, config: Dict[str, Any], as_json: bool) -> int:
     in_force = [a for a in adrs if a["status"].lower().startswith(("accepted", "proposed"))]
     if as_json:
         print(json.dumps({"paths": config["paths"], "living_specs": specs, "decisions": adrs}, indent=2))
+        warn_unknown_statuses(adrs)
         return 0
     paths = config["paths"]
     print("# Evergreen context")
@@ -1455,7 +1917,15 @@ def context(root: Path, config: Dict[str, Any], as_json: bool) -> int:
             print(f"- {adr['id']} [{adr['status']}] {adr['title']} (`{adr['path']}`)")
     else:
         print("- none")
-    superseded = [a for a in adrs if a not in in_force]
+    unknown = unknown_status_adrs(adrs)
+    if unknown:
+        print()
+        print("Decisions with an unrecognized status (read them; they may be in force):")
+        for adr in unknown:
+            print(f"- {adr['id']} [{adr['status_label']}] {adr['title']} (`{adr['path']}`)")
+        print(f"- fix: {rule_hints(config)['EG006']}")
+        print()
+    superseded = [a for a in adrs if a not in in_force and a not in unknown]
     if superseded:
         print(
             f"- {len(superseded)} superseded, deprecated or rejected ADR(s) omitted; open them only for history questions."
@@ -1515,14 +1985,109 @@ def guard(root: Path, config: Dict[str, Any], stdin_text: str) -> int:
             messages.append(render_findings(findings))
     if not messages:
         return 0
+    paths = config["paths"]
     sys.stderr.write(
         "sdd-evergreen blocked: the document you just wrote mixes history into an evergreen document.\n"
         "Rewrite the reported lines in place as current-state statements. History belongs in "
-        "docs/decisions (ADRs), CHANGELOG.md, <feature>/clarifications.md or docs/history.\n\n"
+        f"{paths['decisions']} (ADRs), {paths['changelog']}, <feature>/clarifications.md or {paths['history']}.\n\n"
         + "\n\n".join(messages)
         + "\n"
     )
     return 2
+
+
+# ---------------------------------------------------------------------------
+# Skill repair (after `specify preset add` or `specify preset remove`)
+# ---------------------------------------------------------------------------
+
+PRESET_ID = "evergreen-writing"
+PRESET_SECTION = "## Evergreen Documentation Rules (sdd-evergreen)"
+# Integrations that support --no-model-invocation, with their skills folder.
+SKILL_DIRS = {
+    "claude": ".claude/skills",
+    "copilot": ".github/skills",
+    "droid": ".factory/skills",
+    "vibe": ".vibe/skills",
+}
+CORE_SKILLS = (
+    "analyze",
+    "checklist",
+    "clarify",
+    "constitution",
+    "converge",
+    "implement",
+    "plan",
+    "specify",
+    "tasks",
+)
+
+
+def _load_json(path: Path) -> Dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"repair-skills: cannot read {path}: {exc}") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def disable_model_invocation(text: str) -> str:
+    """Set ``disable-model-invocation: true`` in the front matter of a skill."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return text
+    flag = "disable-model-invocation: true\n"
+    for i in range(1, len(lines)):
+        if lines[i].startswith("disable-model-invocation:"):
+            return "".join(lines[:i]) + flag + "".join(lines[i + 1 :])
+        if lines[i].strip() == "---":
+            return "".join(lines[:i]) + flag + "".join(lines[i:])
+    return text
+
+
+def strip_preset_section(text: str) -> str:
+    start = text.find(PRESET_SECTION)
+    if start == -1:
+        return text
+    following = re.search(r"^## ", text[start + len(PRESET_SECTION) :], re.MULTILINE)
+    tail = text[start + len(PRESET_SECTION) + following.start() :] if following else ""
+    head = text[:start].rstrip("\n") + "\n"
+    return head + "\n" + tail if tail else head
+
+
+def repair_skills(root: Path) -> List[str]:
+    """Restore what a Spec Kit preset change resets in the core skills.
+
+    Spec Kit re-renders the core skills on ``preset add`` and ``preset remove``
+    without the options given to ``specify init``, so a project initialized
+    with ``--no-model-invocation`` ends with ``disable-model-invocation: false``.
+    This applies the recorded option again, and drops the evergreen rules from
+    skills that still carry them when the preset is not installed.
+    """
+    state = _load_json(root / ".specify" / "integration.json")
+    settings = state.get("integration_settings")
+    settings = settings if isinstance(settings, dict) else {}
+    presets = _load_json(root / ".specify" / "presets" / ".registry").get("presets")
+    preset_installed = isinstance(presets, dict) and PRESET_ID in presets
+    changed: List[str] = []
+    for integration, folder in SKILL_DIRS.items():
+        entry = settings.get(integration)
+        options = entry.get("parsed_options") if isinstance(entry, dict) else None
+        no_invocation = isinstance(options, dict) and options.get("no_model_invocation") is True
+        for name in CORE_SKILLS:
+            path = root / folder / f"speckit-{name}" / "SKILL.md"
+            if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+                continue
+            text = updated = path.read_text(encoding="utf-8")
+            if not preset_installed:
+                updated = strip_preset_section(updated)
+            if no_invocation:
+                updated = disable_model_invocation(updated)
+            if updated != text:
+                write_text(path, updated)
+                changed.append(relpath(path, root))
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -1562,12 +2127,14 @@ def build_parser() -> argparse.ArgumentParser:
     adr_sub = adr.add_subparsers(dest="adr_command", required=True)
     new = adr_sub.add_parser("new", help="Create a new ADR from the template")
     new.add_argument("title")
-    new.add_argument("--status", default="proposed", choices=["proposed", "accepted"])
+    new.add_argument("--status", default="proposed", help="proposed, accepted, or an alias of either")
     new.add_argument("--supersedes", help="ADR number this decision supersedes")
     status = adr_sub.add_parser("status", help="Set the status of an ADR")
     status.add_argument("adr")
-    status.add_argument("status", choices=["proposed", "accepted", "rejected", "deprecated"])
+    status.add_argument("status", help="proposed, accepted, rejected, deprecated, or an alias of one of them")
     adr_sub.add_parser("list", help="List ADRs as JSON")
+    migrate = adr_sub.add_parser("migrate", help="Move status and date from ADR bodies to front matter")
+    migrate.add_argument("--dry-run", action="store_true", help="Print the files without changing them")
 
     cl = sub.add_parser("changelog", help="Add an entry to the Unreleased section")
     cl.add_argument("type", help="Added, Changed, Deprecated, Removed, Fixed or Security")
@@ -1581,7 +2148,16 @@ def build_parser() -> argparse.ArgumentParser:
     arch = sub.add_parser("mark-archived", help="Record that a feature was folded into the living specs")
     arch.add_argument("--feature-dir")
     arch.add_argument("--capabilities", default="", help="Comma-separated capability slugs")
+
+    sub.add_parser("paths", help="Print the configured project paths as JSON")
+    sub.add_parser("repair-skills", help="Restore Spec Kit skill settings that a preset change resets")
     return parser
+
+
+def check_status(value: str, allowed: Tuple[str, ...], config: Dict[str, Any]) -> str:
+    if canonical_status(value, config) not in allowed:
+        raise SystemExit(f"adr: status must be one of {', '.join(allowed)} or an alias of one, not {value!r}")
+    return value
 
 
 def _utf8_streams() -> None:
@@ -1609,11 +2185,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "lint":
         findings: List[Finding] = []
         forced = None if args.profile == "auto" else args.profile
-        for path in collect_targets(root, args.paths):
+        targets_in_reach = collect_targets(root, args.paths)
+        for path in targets_in_reach:
             in_scope = classify(relpath(path, root), config) is not None
             if not in_scope and (forced is None or not args.paths):
                 continue
             findings.extend(lint_file(path, root, config, forced))
+        findings.extend(adr_status_findings(root, config, targets_in_reach))
+        for problem in scope_problems(config):
+            print(f"sdd-evergreen: {problem}", file=sys.stderr)
         if args.format == "json":
             print(json.dumps([asdict(f) for f in findings], indent=2))
         elif findings:
@@ -1641,11 +2221,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "adr":
         scaffold(root, config, quiet=True)
         if args.adr_command == "new":
-            path = adr_new(root, config, args.title, args.status, args.supersedes)
+            status = check_status(args.status, ("proposed", "accepted"), config)
+            path = adr_new(root, config, args.title, status, args.supersedes)
             print(relpath(path, root))
         elif args.adr_command == "status":
-            path = adr_set_status(root, config, args.adr, args.status)
+            status = check_status(args.status, ("proposed", "accepted", "rejected", "deprecated"), config)
+            path = adr_set_status(root, config, args.adr, status)
             print(relpath(path, root))
+        elif args.adr_command == "migrate":
+            for item in adr_migrate(root, config, args.dry_run):
+                print(f"adr migrate: {'would change' if args.dry_run else 'wrote'} {item}")
         else:
             print(json.dumps(list_adrs(root, config), indent=2))
         return 0
@@ -1658,6 +2243,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "index":
         for item in rebuild_indexes(root, config):
             print(f"index: wrote {item}")
+        warn_unknown_statuses(list_adrs(root, config))
+        return 0
+
+    if args.command == "paths":
+        print(json.dumps(config["paths"], indent=2))
+        return 0
+
+    if args.command == "repair-skills":
+        for item in repair_skills(root):
+            print(f"repair-skills: wrote {item}")
         return 0
 
     if args.command == "feature":

@@ -9,12 +9,16 @@
 #   changelog: CHANGELOG.md
 #   features: specs
 #   constitution: .specify/memory/constitution.md
+#   templates: .specify/evergreen/templates   # project templates that override the built-in ones
+
+# Built-in language packs enabled in addition to English. Available: es.
+# language: es
 
 # Agent instruction files that receive the evergreen rules block.
 # "auto" selects the file for the active Spec Kit integration (CLAUDE.md for Claude Code).
 # agent_files: auto
 
-# Scope lists extend the defaults. Set replace_scopes: true to replace them.
+# Scope lists extend the defaults, which follow the configured paths. Set replace_scopes: true to replace them.
 # scopes:
 #   history:   # exempt from linting
 #     - docs/meetings/**
@@ -27,9 +31,18 @@
 # rules:
 #   EG003: warning
 
-# Extra regular expressions reported as EG003 (time-anchored language).
-# extra_temporal_patterns:
-#   - "\\bthis quarter\\b"
+# Extra regular expressions per rule. EG001 patterns match a whole heading.
+# extra_patterns:
+#   EG001:
+#     - 'verlauf'
+#   EG002:
+#     - '^stand:\s*\d'
+#   EG003:
+#     - '\bthis quarter\b'
+
+# ADR status words mapped to proposed, accepted, rejected, deprecated or superseded.
+# status_aliases:
+#   angenommen: accepted
 
 # Regular expressions for lines that are never reported.
 # allow_patterns:

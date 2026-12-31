@@ -25,5 +25,7 @@ $ARGUMENTS
    - `EG003` time-anchored language ("now supports", "previously", "as of")
    - `EG004` struck-through text
    - `EG005` embedded change report (Sync Impact Report)
+   - `EG006` decision record without a recognized status
+   The project configuration can add patterns in other languages.
 3. If the user input asks for fixes, rewrite each reported line in place as a
    current-state statement, then run `{SCRIPT}` again to confirm.

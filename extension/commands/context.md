@@ -25,8 +25,9 @@ $ARGUMENTS
    or planned (the user input above, or the active feature's `spec.md`). Read only
    the living specs that the feature touches and the ADRs in force that constrain
    it.
-3. Do not read `CHANGELOG.md`, `docs/history/`, `clarifications.md` files or
-   superseded ADRs for this purpose. They are history, not requirements.
+3. Do not read the changelog, the amendment logs, the `clarifications.md` files (the
+   script prints their locations) or superseded ADRs for this purpose. They
+   are history, not requirements.
 4. Treat what you read as binding context:
    - A specification states its behavior relative to the living specs: which
      capabilities it adds and which existing requirements it modifies or removes.

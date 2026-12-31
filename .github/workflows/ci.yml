@@ -9,9 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  SPEC_KIT_REF: v1.5.0
-
 jobs:
   unit:
     name: Unit tests (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -33,12 +30,19 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest pyyaml
       - run: python -m pytest
 
   integration:
-    name: Spec Kit end-to-end
+    name: Spec Kit end-to-end (${{ matrix.spec_kit }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported release, the documented one and the latest one.
+        spec_kit: [v1.4.0, v1.5.0, v1.5.1]
+    env:
+      SPEC_KIT_REF: ${{ matrix.spec_kit }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -47,9 +51,9 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-      - name: Install Spec Kit ${{ env.SPEC_KIT_REF }}
+      - name: Install Spec Kit ${{ matrix.spec_kit }}
         run: uv tool install specify-cli --from "git+https://github.com/github/spec-kit.git@${SPEC_KIT_REF}"
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest pyyaml
       - run: python -m pytest tests/test_speckit_integration.py -v
 
   quality:
