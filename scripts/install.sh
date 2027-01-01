@@ -7,7 +7,7 @@
 set -euo pipefail
 
 REPO="scf-12/sdd-evergreen"
-VERSION="0.2.0"
+VERSION="0.2.1"
 
 usage() {
     cat <<'USAGE'
@@ -50,6 +50,9 @@ add_extension_from_url() {
     fi
 }
 
+# Spec Kit writes a new installed_at timestamp here on every installation.
+extension_registry() { cat .specify/extensions/.registry 2>/dev/null || true; }
+
 has_terminal() { [[ -t 0 ]] || { : </dev/tty; } 2>/dev/null; }
 
 update_gitignore() {
@@ -58,6 +61,7 @@ update_gitignore() {
     [[ -f .gitignore ]] && current="$(tr -d '\r' <.gitignore)"
     for entry in \
         ".specify/extensions/.cache/" \
+        ".specify/extensions/.backup/" \
         ".specify/extensions/evergreen/.specify-dev/" \
         ".specify/extensions/evergreen/local-config.yml"; do
         grep -qxF -- "$entry" <<<"$current" || missing+=("$entry")
@@ -155,13 +159,16 @@ main() {
         echo "Installing the evergreen extension from $local_path ..."
         specify extension add --dev "$local_path/extension" ${force[@]+"${force[@]}"} </dev/null
     else
-        local base="${EVERGREEN_RELEASE_BASE_URL:-https://github.com/${REPO}/releases/download/v${VERSION}}"
+        local registry base="${EVERGREEN_RELEASE_BASE_URL:-https://github.com/${REPO}/releases/download/v${VERSION}}"
         [[ $ASSUME_YES -eq 1 ]] || has_terminal \
             || fail "Spec Kit asks for confirmation before it installs from a URL and no terminal is available. Pass --yes to confirm the download from ${base}."
         echo "Installing the evergreen extension v${VERSION} ..."
+        registry="$(extension_registry)"
         add_extension_from_url "${base}/sdd-evergreen-extension-${VERSION}.zip" ${force[@]+"${force[@]}"}
-        # Answering "no" to the prompt exits with status 0.
-        [[ -d .specify/extensions/evergreen ]] || fail "the extension was not installed."
+        # Spec Kit exits with status 0 when the answer to the prompt is "no", and an
+        # earlier installation leaves the extension folder in place.
+        [[ -d .specify/extensions/evergreen && "$(extension_registry)" != "$registry" ]] \
+            || fail "the installation was declined; nothing changed."
     fi
 
     if [[ $with_preset -eq 1 ]]; then

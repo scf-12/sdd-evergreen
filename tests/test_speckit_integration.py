@@ -185,6 +185,28 @@ def test_release_install_without_terminal_needs_yes(tmp_path, release_url):
     assert not (project / ".specify/extensions/evergreen").exists()
 
 
+def test_declined_upgrade_fails(tmp_path, release_url):
+    pty = pytest.importorskip("pty")
+    project = init_project(tmp_path)
+    pipe_installer(project, "--yes", EVERGREEN_RELEASE_BASE_URL=release_url)
+    registry = project / ".specify/extensions/.registry"
+    before = registry.read_text(encoding="utf-8")
+    installer = ["bash", str(REPO_ROOT / "scripts/install.sh")]
+    env = install_env(EVERGREEN_RELEASE_BASE_URL=release_url)
+    for answer, returncode in (("n", 1), ("y", 0)):
+        controller, terminal = pty.openpty()
+        try:
+            os.write(controller, f"{answer}\n".encode())
+            result = run(installer, project, check=False, stdin=terminal, env=env)
+        finally:
+            os.close(controller)
+            os.close(terminal)
+        assert result.returncode == returncode, result.stdout + result.stderr
+        assert ("declined" in result.stderr) == (answer == "n")
+        assert ("sdd-evergreen is installed" in result.stdout) == (answer == "y")
+        assert (registry.read_text(encoding="utf-8") == before) == (answer == "n")
+
+
 def test_no_model_invocation_survives_install_upgrade_and_uninstall(tmp_path, release_url):
     project = init_project(tmp_path)
     original = {name: skill(project, name) for name in CORE}
@@ -208,7 +230,7 @@ def test_no_model_invocation_survives_install_upgrade_and_uninstall(tmp_path, re
     assert "Reglas del proyecto." in (project / "CLAUDE.md").read_text(encoding="utf-8")
     ignored = (project / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ignored[0] == "node_modules/"
-    for entry in (".cache/", "evergreen/.specify-dev/", "evergreen/local-config.yml"):
+    for entry in (".cache/", ".backup/", "evergreen/.specify-dev/", "evergreen/local-config.yml"):
         assert ignored.count(f".specify/extensions/{entry}") == 1
 
     pipe_installer(project, "--uninstall")

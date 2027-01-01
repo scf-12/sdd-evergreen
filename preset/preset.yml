@@ -3,7 +3,7 @@ schema_version: "1.0"
 preset:
   id: evergreen-writing
   name: "Evergreen Writing"
-  version: "0.2.0"
+  version: "0.2.1"
   description: "Adds evergreen documentation rules to the core Spec Kit commands and an Evergreen Documentation principle to the constitution template"
   author: "scf-12"
   repository: "https://github.com/scf-12/sdd-evergreen"

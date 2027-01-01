@@ -37,7 +37,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 EXTENSION_ID = "evergreen"
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -628,6 +628,9 @@ HISTORY_HEADING = re.compile(
     _I,
 )
 
+# Not reported in table rows, where an emphasized word is a cell value.
+EMPHASIZED_TAG = "emphasized change tag"
+
 REVISION_MARKERS: List[Tuple[re.Pattern[str], str]] = [
     (
         re.compile(
@@ -661,11 +664,11 @@ REVISION_MARKERS: List[Tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"(?:^\s*(?:[-*+]\s+)?|\|\s*)(?:\*\*|__)(?:new|updated|changed|deprecated|removed)(?:\*\*|__)"
+            r"^\s*(?:[-*+]\s+)?(?:\*\*|__)(?:new|updated|changed|deprecated|removed)(?:\*\*|__)"
             r"|(?:\*\*|__)(?:new|updated|changed|deprecated|removed)(?:\*\*|__)\s*[:\-–—]",
             _I,
         ),
-        "emphasized change tag",
+        EMPHASIZED_TAG,
     ),
     (re.compile(r"\b(?:NEW|UPDATED|CHANGED)\b\s*:"), "change label"),
     (re.compile(r"^\s*[-*+]\s*Q:\s.*(?:→|->)\s*A:", _I), "clarification log entry"),
@@ -766,10 +769,29 @@ _ES_DATE = (
 )
 _ES_CHANGED = r"(?:nuev|actualizad|modificad|cambiad|añadid|agregad|eliminad|revisad|editad|reemplazad|renombrad)[oa]s?|obsolet[oa]s?"
 _ES_START = r"^\s*(?:[-*+>]\s+)?(?:\*\*|__)?"
+_ES_ITEM = r"^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+(?:\[[ x]\]\s+)?"
+# "en v2", "el 2026-01-02", "en la fase 2": a version, a date or a work stage.
+_ES_WHEN = (
+    rf"(?:en|el|desde)\s+(?:(?:la|el)\s+)?(?:v\d|\d+\.\d|\d{{4}}\b|{_ES_DATE}|(?:[úu]ltima\s+)?versi[óo]n\b"
+    r"|(?:release|sprint|iteraci[óo]n|fase|hito)\s+\S*\d)"
+)
 _ES_COLON = r"\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*"
 _ES_SUPPORTS = (
     r"(?:soportan?|admiten?|permiten?|usan?|utilizan?|requieren?|necesitan?|existen?|aplican?|incluyen?"
     r"|(?:es|son)\s+(?:necesari|compatible|posible|obligatori|recomendad)\w*|(?:está|están)\s+(?:soportad|disponible|en\s+uso)\w*)"
+)
+
+# Subjects that belong to a document or a system. Other subjects ("la tarea se
+# eliminó") are events of the domain.
+_ES_SUBJECT = (
+    r"(?:requisitos?|especificaci(?:ón|ones)|documentos?|secci(?:ón|ones)|diseños?|enfoques?|decisi(?:ón|ones)"
+    r"|apis?|endpoints?|campos?|columnas?|tablas?|esquemas?|modelos?|comportamientos?|flujos?|implementaci(?:ón|ones)"
+    r"|par[áa]metros?|funci(?:ón|ones)|m[ée]todos?|m[óo]dulos?|comandos?|servicios?|dependencias?|soporte)\b"
+)
+# "por el usuario" names who acts in the domain; "se reemplazó por" names a replacement.
+_ES_WAS_CHANGED = (
+    r"se\s+(?:(?:cambi|reemplaz)(?:ó|aron)"
+    r"|(?:renombr|elimin|agreg|añadi)(?:ó|aron|eron)(?!\s+por\s+(?:el|la|los|las|un|una|su|sus)\b))\b"
 )
 
 LANGUAGE_PACKS: Dict[str, LanguagePack] = {
@@ -780,7 +802,7 @@ LANGUAGE_PACKS: Dict[str, LanguagePack] = {
             r"registro\s+de\s+decisiones",
             r"aclaraciones|registro\s+de\s+aclaraciones",
             r"sesi[óo]n\s+\d{4}-\d{2}-\d{2}",
-            r"actualizaciones|revisiones|enmiendas",
+            r"enmiendas",
             r"notas\s+de\s+(?:la\s+)?(?:versi[óo]n|lanzamiento)",
             r"¿?qu[ée]\s+hay\s+de\s+nuevo\??",
             r"versiones\s+(?:anteriores|previas)",
@@ -800,13 +822,16 @@ LANGUAGE_PACKS: Dict[str, LanguagePack] = {
                 "revision note",
             ),
             (
-                rf"[(\[](?:{_ES_CHANGED})(?:\s+(?:en|el|desde)\s+[^)\]]{{1,40}})?[)\]]",
+                # A bare word also names a state ("la tarea (nueva)"), so it needs
+                # the start of an item, a colon, or a version or date.
+                rf"{_ES_ITEM}(?:\*\*|__)?[(\[](?:{_ES_CHANGED})[)\]]|[(\[](?:{_ES_CHANGED})[)\]](?:\*\*|__)?\s*:"
+                rf"|[(\[](?:{_ES_CHANGED})\s+{_ES_WHEN}[^)\]]{{0,40}}[)\]]",
                 "inline change tag",
             ),
             (
-                rf"(?:^\s*(?:[-*+]\s+)?|\|\s*)(?:\*\*|__)(?:{_ES_CHANGED})(?:\*\*|__)"
+                rf"{_ES_ITEM}(?:\*\*|__)(?:{_ES_CHANGED})(?:\*\*|__)"
                 rf"|(?:\*\*|__)(?:{_ES_CHANGED})(?:\*\*|__)\s*[:\-–—]|(?:\*\*|__)(?:{_ES_CHANGED}):(?:\*\*|__)",
-                "emphasized change tag",
+                EMPHASIZED_TAG,
             ),
             (r"(?-i:\b(?:NUEV[OA]S?|ACTUALIZAD[OA]S?|MODIFICAD[OA]S?|CAMBIAD[OA]S?)\b)\s*:", "change label"),
             (r"^\s*[-*+]\s*P:\s.*(?:→|->)\s*R:", "clarification log entry"),
@@ -836,10 +861,13 @@ LANGUAGE_PACKS: Dict[str, LanguagePack] = {
                 "anchored to a point in time",
             ),
             # Conditions and relative clauses describe events of the domain
-            # ("si se cambió la contraseña"), not of the document.
+            # ("si se cambió el modelo"), not of the document.
             (
                 r"(?<!\bsi )(?<!\bque )(?<!\bcuando )(?<!\bdonde )(?<!\bno )"
-                r"\bse\s+(?:renombr|cambi|reemplaz|elimin|añadi|agreg)(?:ó|aron|eron)\b",
+                rf"\b(?:(?:el|la|los|las|este|esta|estos|estas)\s+{_ES_SUBJECT}(?:\s+[\w.-]+){{0,3}}?"
+                r"(?<!\bsi)(?<!\bque)(?<!\bcuando)(?<!\bdonde)(?<!\bno)\s+"
+                rf"{_ES_WAS_CHANGED}"
+                rf"|{_ES_WAS_CHANGED}\s+(?:el|la|los|las|un|una)\s+{_ES_SUBJECT})",
                 "narrates a change",
             ),
             (r"\b[úu]ltima\s+(?:actualización|release|versión)\s+al\b", "anchored to a point in time"),
@@ -882,6 +910,9 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 INLINE_CODE = re.compile(r"(`+)(.+?)\1")
 LINK_TARGET = re.compile(r"\]\([^)]*\)")
+# [text](url), [text][ref] and "[label]: url" definitions.
+LINK_TEXT = re.compile(r"\[([^\[\]]*)\](?=[(\[])|^ {0,3}\[([^\[\]]+)\](?=:\s*\S+\s*$)")
+TABLE_ROW = re.compile(r"^\s*\|")
 BARE_URL = re.compile(r"https?://\S+")
 IGNORE_FILE = "evergreen-ignore-file"
 IGNORE_LINE = "evergreen-ignore"
@@ -1063,6 +1094,9 @@ def lint_text(
             visible = visible[:start] + " " * len(comment) + visible[end + 3 :]
 
         masked = _mask(visible)
+        # The brackets of a link are syntax, not a tag such as "[new]".
+        unlinked = _mask(LINK_TEXT.sub(lambda m: f"\0{m.group(1) or m.group(2) or ''}\0", visible))
+        table_row = TABLE_ROW.match(visible)
 
         heading = HEADING.match(masked)
         if heading:
@@ -1072,7 +1106,9 @@ def lint_text(
             # Headings are also checked for wording below.
 
         for pattern, detail in markers:
-            match = pattern.search(masked)
+            if table_row and detail == EMPHASIZED_TAG:
+                continue
+            match = pattern.search(unlinked)
             if match:
                 report("EG002", line_no, match.start(), visible[match.start() : match.end() + 60], detail)
                 break
@@ -1359,6 +1395,33 @@ ADR_FIELD_LINE = re.compile(
 )
 
 
+def split_status(raw: str, config: Dict[str, Any]) -> Tuple[str, str]:
+    """Split an authored status into the canonical value and its qualifier.
+
+    "propuesta (en M4)" gives ("proposed", "en M4"). The number of the superseding
+    ADR stays in the value. An unrecognized status is returned as written.
+    """
+    value = raw.strip()
+    words = {status: status for status in ADR_STATUSES}
+    for pack in language_packs(config):
+        words.update(pack.statuses)
+    words.update(config.get("status_aliases") or {})
+    for word in sorted(words, key=len, reverse=True):
+        if re.match(rf"{re.escape(word)}(?!\w)", value, _I):
+            break
+    else:
+        return value, ""
+    status, rest = words[word], value[len(word) :].strip("*_` ")
+    if status == "superseded":
+        link = re.match(r"(?:by|por)\s+(?:(?:el|la|the)\s+)?\[?ADR[-\s]*(\d+)\b[^\s\](]*\]?(?:\([^)]*\))?", rest, _I)
+        if link:
+            status, rest = f"superseded by ADR-{int(link.group(1)):04d}", rest[link.end() :]
+    rest = rest.strip().lstrip(",;:.·–—-").strip()
+    if re.fullmatch(r"\([^()]*\)", rest):
+        rest = rest[1:-1].strip()
+    return status, rest
+
+
 def canonical_status(raw: str, config: Dict[str, Any]) -> str:
     """Map an authored status to the canonical English one, or "unknown".
 
@@ -1420,6 +1483,12 @@ def adr_body_fields(body: str) -> Tuple[Dict[str, str], str]:
     return fields, re.sub(r"\n{3,}", "\n\n", kept)
 
 
+def strip_adr_number(title: str, number: str) -> str:
+    """Remove the record's own number from its title: "0003 · X", "3. X", "ADR-0003: X"."""
+    prefix = rf"^(?:ADR-\d{{4}}:\s*|(?:ADR[-\s]*)?0*{int(number)}\s*[·:.)|–—-]\s+|(?:ADR[-\s]*)?{number}\s+)"
+    return re.sub(prefix, "", title, count=1, flags=_I) or title
+
+
 def list_adrs(root: Path, config: Dict[str, Any]) -> List[Dict[str, str]]:
     directory = root / config["paths"]["decisions"]
     records: List[Dict[str, str]] = []
@@ -1432,7 +1501,7 @@ def list_adrs(root: Path, config: Dict[str, Any]) -> List[Dict[str, str]]:
         text = path.read_text(encoding="utf-8")
         meta, body = split_front_matter(text)
         title = first_heading(body)
-        title = re.sub(r"^ADR-\d{4}:\s*", "", title)
+        title = strip_adr_number(title, match.group(1))
         fields = adr_body_fields(body)[0]
         authored = meta.get("status") or fields.get("status", "")
         records.append(
@@ -1469,8 +1538,46 @@ def adr_status_findings(root: Path, config: Dict[str, Any], paths: Iterable[Path
     ]
 
 
-def migrate_adr_text(text: str) -> str:
-    """Move status and date from the body of an ADR to its front matter."""
+def insert_after_title(body: str, paragraph: str) -> str:
+    """Add a paragraph below the first-level heading, or at the top without one."""
+    lines = body.splitlines(keepends=True)
+    fence = False
+    for i, raw in enumerate(lines):
+        if FENCE.match(raw):
+            fence = not fence
+        heading = None if fence else HEADING.match(raw.rstrip("\n"))
+        if heading and len(heading.group(1)) == 1:
+            head = "".join(lines[: i + 1]).rstrip("\n")
+            tail = "".join(lines[i + 1 :]).lstrip("\n")
+            return f"{head}\n\n{paragraph}\n" + (f"\n{tail}" if tail else "")
+    return f"{paragraph}\n\n" + body.lstrip("\n")
+
+
+def migrate_adr_text(text: str, config: Dict[str, Any]) -> str:
+    """Move status and date from the body of an ADR to its front matter.
+
+    The status becomes the canonical word, also when the front matter already holds
+    it; its qualifier becomes a paragraph below the title.
+    """
+    text = _move_adr_fields(text)
+    body = split_front_matter(text)[1]
+    field = re.search(r"^status[ \t]*:[ \t]*(.*?)[ \t]*$", text[: len(text) - len(body)], re.MULTILINE)
+    authored = field.group(1) if field else ""
+    if authored[:1] in ("'", '"'):
+        authored = str(_parse_scalar(authored))
+    elif " #" in authored:  # a YAML comment
+        return text
+    status, qualifier = split_status(authored, config)
+    if status == authored:
+        return text
+    if qualifier:
+        head = text[: len(text) - len(body)]
+        gap = body[: len(body) - len(body.lstrip("\n"))]
+        text = head + gap + insert_after_title(body.lstrip("\n"), qualifier[0].upper() + qualifier[1:])
+    return set_front_matter_value(text, "status", status)
+
+
+def _move_adr_fields(text: str) -> str:
     meta, body = split_front_matter(text)
     fields, remaining = adr_body_fields(body)
     missing = {key: value for key, value in fields.items() if not meta.get(key)}
@@ -1494,7 +1601,7 @@ def adr_migrate(root: Path, config: Dict[str, Any], dry_run: bool = False) -> Li
     for record in list_adrs(root, config):
         path = root / record["path"]
         text = path.read_text(encoding="utf-8")
-        migrated = migrate_adr_text(text)
+        migrated = migrate_adr_text(text, config)
         if migrated != text:
             changed.append(record["path"])
             if not dry_run:
@@ -1535,7 +1642,7 @@ def adr_new(
         else:  # a project template with translated headings
             content = content.rstrip("\n") + f"\n\n{link}\n"
         old_path = root / old["path"]
-        old_text = migrate_adr_text(old_path.read_text(encoding="utf-8"))
+        old_text = migrate_adr_text(old_path.read_text(encoding="utf-8"), config)
         write_text(old_path, set_front_matter_value(old_text, "status", f"superseded by ADR-{number_str}"))
     write_text(target, content)
     rebuild_indexes(root, config)
@@ -1557,7 +1664,8 @@ def adr_set_status(root: Path, config: Dict[str, Any], ref: str, status: str) ->
     if record is None:
         raise SystemExit(f"adr: no ADR matches {ref!r}")
     path = root / record["path"]
-    write_text(path, set_front_matter_value(migrate_adr_text(path.read_text(encoding="utf-8")), "status", status))
+    text = migrate_adr_text(path.read_text(encoding="utf-8"), config)
+    write_text(path, set_front_matter_value(text, "status", status))
     rebuild_indexes(root, config)
     return path
 

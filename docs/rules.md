@@ -48,7 +48,8 @@ Q&A to the feature's `clarifications.md`. Keep the resulting statements.
 | Clarification log entry | `- Q: Which IdP? → A: Okta` |
 | Version transition | `v1 → v2`, `Version change: 1.0.0 → 1.1.0` |
 
-Not reported: field names such as `updated_at`, `**Created**: 2026-12-01`,
+Not reported: link texts (`[New](x.md)`), emphasized words in table rows
+(`| **New** |`), field names such as `updated_at`, `**Created**: 2026-12-01`,
 `**Status**: Draft`, or "the **updated** spec" in running text.
 
 ## EG003 time-anchored-language
@@ -95,9 +96,9 @@ Enabled with `language: es`.
 
 | Rule | Reported | Not reported |
 | --- | --- | --- |
-| `EG001` | `Historial`, `Historial de cambios`, `Registro de cambios`, `Control de cambios`, `Aclaraciones`, `Sesión YYYY-MM-DD`, `Actualizaciones`, `Revisiones`, `Notas de la versión`, `Versiones anteriores` | `Historial de pedidos`, `Control de versiones` |
-| `EG002` | `Última actualización: 2026-01-02`, `Actualizado: 2 de enero de 2026`, `**NUEVO**:`, `(actualizado)`, `(eliminado en v2)`, `NUEVO: …`, `- P: … → R: …`, `Cambio de versión: …` | `Última actualización: fecha del último cambio`, `- nuevo: pedido recién creado` |
-| `EG003` | `ya no soporta`, `aún no está implementado`, `por ahora`, `actualmente usa`, `antes se llamaba`, `hasta ahora`, `de ahora en adelante`, `se renombró`, `última versión al`, `en una futura versión` | `la vista Hoy`, `antes de guardar`, `desde el hito 1 hasta el hito 3`, `cuentas que ya no están activas`, `aún no tiene cuenta`, `de 18 años en adelante`, `si se cambió la contraseña`, `el pedido pasa a ser definitivo` |
+| `EG001` | `Historial`, `Historial de cambios`, `Registro de cambios`, `Control de cambios`, `Aclaraciones`, `Sesión YYYY-MM-DD`, `Notas de la versión`, `Versiones anteriores` | `Actualizaciones`, `Revisiones`, `Historial de pedidos`, `Control de versiones` |
+| `EG002` | `Última actualización: 2026-01-02`, `Actualizado: 2 de enero de 2026`, `**NUEVO**:`, `- (actualizado) …`, `MFA (actualizado): …`, `(eliminado en v2)`, `NUEVO: …`, `- P: … → R: …`, `Cambio de versión: …` | `Última actualización: fecha del último cambio`, `- nuevo: pedido recién creado`, `la tarea (nueva) aparece arriba`, `**Nueva** es el estado inicial` |
+| `EG003` | `ya no soporta`, `aún no está implementado`, `por ahora`, `actualmente usa`, `antes se llamaba`, `hasta ahora`, `de ahora en adelante`, `el campo se renombró`, `se eliminó el soporte de XML`, `última versión al`, `en una futura versión` | `la vista Hoy`, `antes de guardar`, `desde el hito 1 hasta el hito 3`, `cuentas que ya no están activas`, `aún no tiene cuenta`, `de 18 años en adelante`, `si se cambió la contraseña`, `la tarea se eliminó`, `el documento se eliminó por el usuario`, `el pedido pasa a ser definitivo` |
 
 ## Suppressions
 
