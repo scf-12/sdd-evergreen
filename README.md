@@ -119,8 +119,9 @@ curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/i
 ```
 
 Spec Kit asks for confirmation before it installs an extension from a URL. The
-installer reads the answer from the terminal. Without a terminal (CI, containers,
-coding agents), pass `--yes` to confirm the download explicitly:
+installer reads the answer from the terminal and exits with a non-zero status when the
+answer is "no". Without a terminal (CI, containers, coding agents), pass `--yes` to
+confirm the download explicitly:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --yes
@@ -130,8 +131,8 @@ curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/i
 PowerShell included):
 
 ```bash
-specify extension add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.0/sdd-evergreen-extension-0.2.0.zip
-specify preset add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.0/sdd-evergreen-preset-0.2.0.zip
+specify extension add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.1/sdd-evergreen-extension-0.2.1.zip
+specify preset add --from https://github.com/scf-12/sdd-evergreen/releases/download/v0.2.1/sdd-evergreen-preset-0.2.1.zip
 bash .specify/extensions/evergreen/scripts/bash/evergreen.sh repair-skills   # see --no-model-invocation below
 bash .specify/extensions/evergreen/scripts/bash/evergreen.sh scaffold
 # PowerShell: .specify/extensions/evergreen/scripts/powershell/evergreen.ps1 <command>
@@ -156,6 +157,8 @@ this). Commit the rest of `.specify/`:
 ```gitignore
 # Spec Kit download cache
 .specify/extensions/.cache/
+# Spec Kit configuration backups
+.specify/extensions/.backup/
 # Render cache of --local and --ref installations
 .specify/extensions/evergreen/.specify-dev/
 # Machine-local configuration
@@ -174,9 +177,17 @@ a manual `specify preset` command, run:
 bash .specify/extensions/evergreen/scripts/bash/evergreen.sh repair-skills
 ```
 
-Composed skills carry `metadata.source: preset:evergreen-writing`. Spec Kit uses that
-marker to find the skills it restores on removal, so leave it in place. The
-extension's own skills keep `disable-model-invocation: false`, because the mandatory
+The flag reset is a Spec Kit limitation, described in
+[github/spec-kit#6030](https://github.com/github/spec-kit/issues/6030). Spec Kit also
+renders composed skills in another format than `specify init`, and `repair-skills`
+leaves these differences as they are:
+
+- `metadata.source: preset:evergreen-writing` and the preset's `metadata.version`. Spec
+  Kit uses the source to find the skills it restores on removal, so leave it in place.
+- YAML values without double quotes.
+- A `# Speckit <Name> Skill` title line above the instructions.
+
+The extension's own skills keep `disable-model-invocation: false`, because the mandatory
 hooks need the agent to invoke them. To leave the core skills untouched, install with
 `--no-preset`; the hooks and the guard work without the preset.
 
@@ -247,7 +258,7 @@ rules:
 ## Upgrading and removal
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --yes --version 0.2.0
+curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --yes --version 0.2.1
 curl -fsSL https://raw.githubusercontent.com/scf-12/sdd-evergreen/main/scripts/install.sh | bash -s -- --uninstall
 ```
 

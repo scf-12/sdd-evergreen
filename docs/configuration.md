@@ -98,11 +98,16 @@ heading. The changelog keeps the Keep a Changelog headings (`Unreleased`, `Added
 
 The status comes from the `status` key of the front matter. Without it, the CLI reads
 a `- Status: accepted` line (or `Estado`) above the first section, or a `## Status`
-section. A status that is neither a known word nor an alias is `unknown`: `lint`
+section. The index and `context` omit the record's own number from its title
+(`# 0003 · Title`). A status that is neither a known word nor an alias is `unknown`: `lint`
 reports `EG006`, `index` warns, and `context` lists the record separately.
 
-`evergreen.sh adr migrate` moves status and date from the body to front matter and
-keeps the words as written. `--dry-run` prints the files it would change.
+`evergreen.sh adr migrate` moves status and date from the body to front matter. It
+writes the canonical status, also over an alias in the front matter, and keeps the
+qualifier as a paragraph below the title: `- Estado: propuesta (se implementa en M4)`
+becomes `status: proposed` and "Se implementa en M4". The number of a superseding record
+stays in the status (`superseded by ADR-0005`), and an `unknown` status stays as written.
+`--dry-run` prints the files it would change.
 
 ## Example
 

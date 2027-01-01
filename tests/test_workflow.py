@@ -420,13 +420,69 @@ def test_adr_migrate(project, capsys):
     assert listed.read_text(encoding="utf-8") == BODY_ADR
     assert eg.main([*root, "adr", "migrate"]) == 0
     assert listed.read_text(encoding="utf-8") == (
-        "---\nstatus: aceptada\ndate: 2025-04-01\n---\n\n# Usar PostgreSQL\n\n## Contexto\n\nTexto.\n"
+        "---\nstatus: accepted\ndate: 2025-04-01\n---\n\n# Usar PostgreSQL\n\n## Contexto\n\nTexto.\n"
     )
-    assert section.read_text(encoding="utf-8") == "---\nstatus: Accepted\n---\n\n# B\n\n## Context\n\nText.\n"
+    assert section.read_text(encoding="utf-8") == "---\nstatus: accepted\n---\n\n# B\n\n## Context\n\nText.\n"
     assert both.read_text(encoding="utf-8") == kept
     capsys.readouterr()
     assert eg.main([*root, "adr", "migrate"]) == 0
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "authored,status,note",
+    [
+        ("propuesta (se implementa en M4)", "proposed", "Se implementa en M4"),
+        ("**Aceptada**, pendiente de M4", "accepted", "Pendiente de M4"),
+        ('propuesta: ver "M4"', "proposed", 'Ver "M4"'),
+        ("en vigor (desde M2)", "accepted", "Desde M2"),
+        ("Accepted (pending M4)", "accepted", "Pending M4"),
+        ("reemplazada por [ADR-0005](0005-x.md) (M4)", "superseded by ADR-0005", "M4"),
+        ("Superseded by ADR-5", "superseded by ADR-0005", ""),
+        ("en debate (M4)", "en debate (M4)", ""),
+    ],
+)
+def test_adr_migrate_writes_the_canonical_status(project, authored, status, note):
+    write(project / CONFIG, "language: es\nstatus_aliases:\n  en vigor: accepted\n")
+    cfg = config(project)
+    note = f"{note}\n\n" if note else ""
+    expected = f"---\nstatus: {status}\n---\n\n# T\n\n{note}## Contexto\n\nTexto.\n"
+    line = f"# T\n\n- Estado: {authored}\n\n## Contexto\n\nTexto.\n"
+    section = f"# T\n\n## Estado\n\n{authored}\n\n## Contexto\n\nTexto.\n"
+    for text in (line, section):
+        assert eg.migrate_adr_text(text, cfg) == expected
+    assert eg.migrate_adr_text(expected, cfg) == expected
+
+
+def test_adr_migrate_repairs_front_matter(project):
+    write(project / CONFIG, "language: es\n")
+    cfg = config(project)
+    text = "---\nstatus: propuesta (se implementa en M4)\ndate: 2025-04-01\n---\n\n# T\n\n## Contexto\n"
+    assert eg.migrate_adr_text(text, cfg) == (
+        "---\nstatus: proposed\ndate: 2025-04-01\n---\n\n# T\n\nSe implementa en M4\n\n## Contexto\n"
+    )
+    for kept in ("---\nstatus: aceptada # revisar\n---\n# T\n", "---\nowner: ana\n---\n# T\n", "# T\n"):
+        assert eg.migrate_adr_text(kept, cfg) == kept
+
+
+@pytest.mark.parametrize(
+    "title,listed",
+    [
+        ("0003 · Título", "Título"),
+        ("3. Título", "Título"),
+        ("ADR 3 - Título", "Título"),
+        ("ADR-0003: Título", "Título"),
+        ("0003 Título", "Título"),
+        ("3 capas de caché", "3 capas de caché"),
+        ("3-tier", "3-tier"),
+        ("2026: plan", "2026: plan"),
+    ],
+)
+def test_adr_title_omits_its_own_number(project, capsys, title, listed):
+    write(project / "docs/decisions/0003-t.md", f"---\nstatus: accepted\n---\n# {title}\n")
+    assert eg.main(["--root", str(project), "context"]) == 0
+    assert f"- ADR-0003 [accepted] {listed} (" in capsys.readouterr().out
+    assert f"| [ADR-0003](0003-t.md) | {listed} |" in (project / "docs/decisions/README.md").read_text(encoding="utf-8")
 
 
 def test_adr_status_command_migrates_and_validates(project):

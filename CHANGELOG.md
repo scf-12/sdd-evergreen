@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Changed
+
+- `adr migrate` writes the canonical status (`proposed`) and moves its qualifier to a
+  paragraph below the title. It also rewrites a status that the front matter already
+  holds, such as `status: propuesta (se implementa en M4)`.
+- The Spanish pack reports fewer domain statements. `EG002` needs an item start, a colon,
+  or a version or date next to a change tag; `EG003` reports "se eliminó" and similar
+  verbs for parts of a document or system only; `EG001` accepts the headings
+  `Revisiones` and `Actualizaciones`. `extra_patterns` adds any of them again.
+
+### Fixed
+
+- `EG002` ignores link texts, and emphasized words in table rows, in every language.
+- The decision index and `context` omit the record's own number from its title
+  ("0003 · Title").
+- `install.sh` exits with a non-zero status when the "Untrusted Source" prompt is
+  declined during an upgrade.
+- The installer adds `.specify/extensions/.backup/` to `.gitignore`.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added
@@ -63,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands and an Evergreen Documentation principle to the constitution template.
 - Installer `scripts/install.sh` and release packaging `scripts/package.py`.
 
-[Unreleased]: https://github.com/scf-12/sdd-evergreen/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/scf-12/sdd-evergreen/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/scf-12/sdd-evergreen/releases/tag/v0.2.1
 [0.2.0]: https://github.com/scf-12/sdd-evergreen/releases/tag/v0.2.0
 [0.1.0]: https://github.com/scf-12/sdd-evergreen/tree/ec123d445d3d0e72571c89b4a86660e9b4d870b4
